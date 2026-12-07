@@ -13,6 +13,7 @@ public partial class MainWindow : Window
     Hardware hw = null!;
     Preset preset = null!;
     bool loading = true;
+    bool onHdd;
 
     public MainWindow()
     {
@@ -72,6 +73,7 @@ public partial class MainWindow : Window
                 Core.SetGameDir(dir);
             }
             GameDirText.Text = dir;
+            onHdd = await Task.Run(() => Core.OnHdd(dir)) == true;
             ApplyLook(state.GetValueOrDefault("look", "stable"), force: !state.ContainsKey("applied"));
             Ready();
             if (Core.Running()) { PlayBtn.IsEnabled = false; Say("Le jeu est déjà lancé."); }
@@ -104,7 +106,9 @@ public partial class MainWindow : Window
     {
         PickGameBtn.Visibility = Visibility.Collapsed;
         PlayBtn.IsEnabled = true;
-        Lead.Text = "Ton PC est vérifié, le jeu est trouvé et les réglages sont choisis pour ta carte. Il ne reste qu'à jouer.";
+        Lead.Text = onHdd
+            ? "Ton jeu est sur un disque dur (HDD) : les chargements seront longs et les textures arriveront en retard. Copie le dossier du jeu sur un SSD, puis Réglages › « Changer le dossier du jeu »."
+            : "Ton PC est vérifié, le jeu est trouvé et les réglages sont choisis pour ta carte. Il ne reste qu'à jouer.";
         Say(state.GetValueOrDefault("compiled") == "1" ? "Prêt à jouer." : "Prêt. Le premier lancement prépare les shaders : 30 à 60 min, une seule fois.", preset.Summary + " · choisi pour ta carte", 0);
         if (state.TryGetValue("last", out var last)) LastText.Text = last;
         PlayBtn.Focus();
@@ -126,7 +130,11 @@ public partial class MainWindow : Window
                 if (Core.WorldReached(line))
                 {
                     world = true;
-                    Say("En jeu ! Si l'écran reste gris, appuie sur Entrée (ou A à la manette).", preset.Summary, 1);
+                    Say("En ville ! Bon jeu.", preset.Summary, 1);
+                }
+                else if (Core.TitleReady(line))
+                {
+                    Say("Shaders prêts. Clique dans la fenêtre du jeu, puis appuie sur Entrée (ou A à la manette).", "La ville se charge ensuite en 1 à 3 minutes", 1);
                     state["compiled"] = "1";
                     Core.SaveState(state);
                 }

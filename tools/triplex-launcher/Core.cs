@@ -10,7 +10,7 @@ using Microsoft.Win32;
 
 namespace Triplex;
 
-public sealed record Hardware(string Gpu, double VramGb, bool Amd, bool Nvidia, string Cpu, double RamGb)
+public sealed record Hardware(string Gpu, double VramGb, bool Amd, bool Nvidia, string Cpu, double RamGb, int ScreenW = 0, int ScreenH = 0)
 {
     public string Short => $"{Gpu.Replace("AMD ", "").Replace("Radeon ", "").Replace("NVIDIA ", "").Replace("GeForce ", "")} · {VramGb:0} Go · {Cpu} · {RamGb:0} Go";
 }
@@ -87,12 +87,38 @@ public static class Core
         GlobalMemoryStatusEx(ref m);
         bool amd = Regex.IsMatch(gpu, "AMD|Radeon", RegexOptions.IgnoreCase);
         bool nv = Regex.IsMatch(gpu, "NVIDIA|GeForce|RTX|GTX", RegexOptions.IgnoreCase);
-        return new Hardware(gpu, Math.Round(vram / 1073741824.0), amd, nv, cpu, Math.Round(m.Total / 1073741824.0));
+        return new Hardware(gpu, Math.Round(vram / 1073741824.0), amd, nv, cpu, Math.Round(m.Total / 1073741824.0), GetSystemMetrics(0), GetSystemMetrics(1));
     }
 
     /// The settings measured to hold. AMD: Series S with a 2500 MB budget whatever the card, the
     /// pair that stops the RDNA2 device removal (larp #111, #353, #704).
+    [DllImport("user32.dll")] static extern int GetSystemMetrics(int index);
+
+    /// Whether the drive holding `dir` is a spinning disk (null: unknown). Storage cmdlets, so no package is needed.
+    public static bool? OnHdd(string dir)
+    {
+        try
+        {
+            var letter = Path.GetPathRoot(Path.GetFullPath(dir))![0];
+            var psi = new ProcessStartInfo("powershell.exe", $"-NoProfile -Command \"(Get-Partition -DriveLetter {letter} | Get-Disk | Get-PhysicalDisk).MediaType\"") { RedirectStandardOutput = true, UseShellExecute = false, CreateNoWindow = true };
+            using var p = Process.Start(psi)!;
+            var type = p.StandardOutput.ReadToEnd().Trim();
+            p.WaitForExit(15000);
+            return type == "HDD" ? true : type == "SSD" ? false : null;
+        }
+        catch (Exception) { return null; }
+    }
+
     public static Preset Pick(Hardware hw, string look = "stable", string console = "auto")
+    {
+        var p = PickFor(hw, look, console);
+        // never above the screen: the game falls back to it anyway
+        return hw.ScreenH > 0 && int.Parse(p.Resolution.Split('x')[1]) > hw.ScreenH
+            ? p with { Resolution = $"{hw.ScreenW}x{hw.ScreenH}", Mode = "quality" }
+            : p;
+    }
+
+    static Preset PickFor(Hardware hw, string look, string console)
     {
         bool s = console switch { "s" => true, "x" => false, _ => hw.Amd || hw.VramGb < 12 };
         int budget = hw.Amd || hw.VramGb < 12 ? 2500 : 4000;
@@ -218,6 +244,7 @@ public static class Core
     // ---------- play ----------
     static readonly Regex Making = new(@"\((\d+) being made\)");
     static readonly Regex Fps = new(@" ([0-9.]+) fps,");
+    static readonly Regex Draws = new(@"(\d+) draws/frame");
 
     /// Starts larp as bin\launch.ps1 does and reports what its log says while it runs.
     public static Process Play(Preset p, string prompts, Action<string> line, Action exited)
@@ -300,7 +327,10 @@ public static class Core
     }
 
     public static int? PipelinesLeft(string l) => Making.Match(l) is { Success: true } m ? int.Parse(m.Groups[1].Value) : null;
-    public static bool WorldReached(string l) => l.Contains("render phases are built");
+    /// The title has every pipeline it waited for: its screen now waits for Enter.
+    public static bool TitleReady(string l) => l.Contains("render phases are built") || l.Contains("every queued one is made");
+    /// Thousands of draws a frame: the city, not a menu or a loading screen.
+    public static bool WorldReached(string l) => Draws.Match(l) is { Success: true } m && int.Parse(m.Groups[1].Value) >= 1000;
 
     public static Session Summarize(IEnumerable<string> lines)
     {
@@ -308,9 +338,10 @@ public static class Core
         foreach (var raw in lines)
         {
             var l = Regex.Replace(raw, @"\x1b\[[0-9;]*m", "");
-            if (WorldReached(l)) world = true;
             if (l.Contains("host GPU failure")) crash = true;
-            if (world && Fps.Match(l) is { Success: true } m && double.TryParse(m.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture, out var f)) { sum += f; n++; }
+            if (!WorldReached(l)) continue;
+            world = true;
+            if (Fps.Match(l) is { Success: true } m && double.TryParse(m.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture, out var f)) { sum += f; n++; }
         }
         return new(n > 0 ? Math.Round(sum / n, 1) : 0, crash, world);
     }
@@ -328,8 +359,11 @@ public static class Core
             && Pick(amd16, "stable", "x").SeriesS == false
             && Quote(@"D:\Jeux\a b\x.exe") == "\"D:\\Jeux\\a b\\x.exe\"" && Quote("--execute") == "--execute"
             && PipelinesLeft("x pipelines (80535 being made) y") == 80535
-            && Summarize(["\x1b[32mINFO\x1b[0m 60.0 fps, a", "the title's render phases are built", "x 30.0 fps, a", "x 20.0 fps, a"]) is { AvgFps: 25, Crashed: false, ReachedWorld: true }
-            && Summarize(["render phases are built", "host GPU failure: removed"]).Crashed;
+            && Summarize(["\x1b[32mINFO\x1b[0m 60.0 fps, 98 draws/frame", "the title's render phases are built", "x 30.0 fps, 7000 draws/frame", "x 20.0 fps, 6000 draws/frame"]) is { AvgFps: 25, Crashed: false, ReachedWorld: true }
+            && Summarize(["x 60.0 fps, 98 draws/frame", "host GPU failure: removed"]) is { Crashed: true, ReachedWorld: false }
+            && TitleReady("pipelines: every queued one is made, the title gets its input")
+            && Pick(amd16 with { ScreenW = 1920, ScreenH = 1080 }) is { Resolution: "1920x1080", Mode: "quality" }
+            && Pick(amd16 with { ScreenW = 2560, ScreenH = 1440 }).Resolution == "2560x1440";
         return ok ? 0 : 1;
     }
 }
