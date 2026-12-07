@@ -148,28 +148,38 @@ pub fn run(
     {
         let prompts_env = std::env::var("LARP_PROMPTS").ok();
         let env_lc = prompts_env.as_deref().map(|s| s.trim().to_ascii_lowercase());
+        // auto: the start's pick, then the device the player last uses
+        let follow = !matches!(
+            env_lc.as_deref(),
+            Some("xbox" | "playstation" | "ps" | "dualsense" | "keys" | "keycaps" | "keyboard" | "kb")
+        );
         let style = match env_lc.as_deref() {
             Some("xbox") => None,
             Some("playstation" | "ps" | "dualsense") => Some(larp_game::prompts::Style::PlayStation),
             Some("keys" | "keycaps" | "keyboard" | "kb") => Some(larp_game::prompts::Style::KeyCaps),
             _ => auto_prompt_style(),
         };
-        if let Some(style) = style {
+        if style.is_some() || follow {
             let label = match style {
-                larp_game::prompts::Style::PlayStation => "PlayStation symbols",
-                larp_game::prompts::Style::KeyCaps => "Keyboard key caps",
+                Some(larp_game::prompts::Style::PlayStation) => "PlayStation symbols",
+                Some(larp_game::prompts::Style::KeyCaps) => "Keyboard key caps",
+                None => "Xbox buttons",
             };
-            
-            if style == larp_game::prompts::Style::KeyCaps
+
+            if (follow || style == Some(larp_game::prompts::Style::KeyCaps))
                 && larp_hle::modules::gameinput::mouse::mnk_enabled()
             {
                 larp_game::prompts::use_bound_keys(
                     larp_hle::modules::gameinput::mouse::bound_keys(),
                 );
             }
-            
+
             if let Some(b) = build {
                 match unsafe { larp_game::prompts::hook::install(&image, b.key_prompts, style) } {
+                    Ok(()) if follow => {
+                        larp_game::prompts::hook::follow(followed_prompt_style);
+                        println!("prompts        {label} at start, then the device last used: hook placed");
+                    }
                     Ok(()) => println!("prompts        {label}: hook placed"),
                     Err(refused) => println!("prompts        {label}: {refused}"),
                 }
@@ -596,6 +606,18 @@ impl LoaderLock {
         }
         result
     }
+}
+
+/// The prompt style of the device the player last pressed something on, for
+/// `LARP_PROMPTS=auto`; `None` before any.
+fn followed_prompt_style() -> Option<Option<larp_game::prompts::Style>> {
+    use larp_game::prompts::Style;
+    use larp_hle::modules::gameinput::LastUsed;
+    Some(match larp_hle::modules::gameinput::last_used()? {
+        LastUsed::Keyboard => Some(Style::KeyCaps),
+        LastUsed::Xbox => None,
+        LastUsed::PlayStation => Some(Style::PlayStation),
+    })
 }
 
 /// The prompt style `LARP_PROMPTS=auto` picks, once at start: key caps when
