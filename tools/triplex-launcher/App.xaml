@@ -61,5 +61,14 @@
       <Setter Property="Margin" Value="0,0,0,10"/>
       <Setter Property="Cursor" Value="Hand"/>
     </Style>
+    <Style TargetType="CheckBox">
+      <Setter Property="Foreground" Value="White"/>
+      <Setter Property="FontSize" Value="15"/>
+      <Setter Property="Cursor" Value="Hand"/>
+    </Style>
+    <Style TargetType="ComboBox">
+      <Setter Property="FontSize" Value="14"/>
+      <Setter Property="Padding" Value="8,5"/>
+    </Style>
   </Application.Resources>
 </Application>

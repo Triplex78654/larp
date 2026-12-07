@@ -16,10 +16,10 @@ public sealed record Hardware(string Gpu, double VramGb, bool Amd, bool Nvidia, 
 }
 
 /// What the launcher sets: the console larp shows the game, its stream budget, and the picture.
-public sealed record Preset(string Name, bool SeriesS, int Budget, string Resolution, string Mode, string Sharpening)
+public sealed record Preset(string Name, bool SeriesS, int Budget, string Resolution, string Mode, string Sharpening, string Upscaler = "fsr", int Fps = 60)
 {
-    public string Summary => $"{(SeriesS ? "Series S" : "Series X")} · {Resolution.Replace("x", "×")} · FSR {ModeFr} · {(Budget > 0 ? $"{Budget} Mo" : "mémoire auto")}";
-    string ModeFr => Mode switch { "quality" => "Qualité", "balanced" => "Équilibré", "performance" => "Performance", _ => Mode };
+    public string Summary => $"{(SeriesS ? "Series S" : "Series X")} · {Resolution.Replace("x", "×")} · {(Upscaler == "off" ? "sans FSR" : $"FSR {ModeFr}")} · {Fps} i/s · {(Budget > 0 ? $"{Budget} Mo" : "mémoire auto")}";
+    string ModeFr => Mode switch { "native" => "Natif", "ultra quality" => "Ultra qualité", "quality" => "Qualité", "balanced" => "Équilibré", "performance" => "Performance", "ultra performance" => "Ultra perf.", _ => Mode };
 }
 
 public sealed record Release(string Tag, string Name, string Notes, string Url, string? Sha256);
@@ -133,7 +133,7 @@ public static class Core
 
         var ini = Path.Combine(LarpDir, "data", TitleId, "settings.ini");
         Directory.CreateDirectory(Path.GetDirectoryName(ini)!);
-        var set = new (string Key, string Val)[] { ("resolution", p.Resolution), ("upscaler", "fsr"), ("upscaler_mode", p.Mode), ("upscaler_sharpening", p.Sharpening) };
+        var set = new (string Key, string Val)[] { ("resolution", p.Resolution), ("upscaler", p.Upscaler), ("upscaler_mode", p.Mode), ("upscaler_sharpening", p.Sharpening) };
         // larp writes the file with every key and its comments at the first start; before that, these lines are all it needs
         var text = File.Exists(ini) ? File.ReadAllText(ini) : "[picture]\n";
         foreach (var (k, v) in set)
@@ -239,7 +239,7 @@ public static class Core
     static readonly Regex Draws = new(@"(\d+) draws/frame");
 
     /// Starts larp as bin\launch.ps1 does and reports what its log says while it runs.
-    public static Process Play(Preset p, string prompts, Action<string> line, Action exited)
+    public static Process Play(Preset p, string prompts, bool skipIntro, Action<string> line, Action exited)
     {
         var bin = Path.Combine(LarpDir, "bin");
         var log = LastLog;
@@ -253,7 +253,8 @@ public static class Core
         foreach (var k in psi.Environment.Keys.Where(k => k.StartsWith("LARP_")).ToList()) psi.Environment.Remove(k);
         psi.Environment["LARP_CACHE_DIR"] = Path.Combine(LarpDir, "cache");
         psi.Environment["LARP_DATA_DIR"] = Path.Combine(LarpDir, "data");
-        psi.Environment["LARP_FRAME_RATE"] = "60";
+        psi.Environment["LARP_FRAME_RATE"] = p.Fps.ToString();
+        if (skipIntro) psi.Environment["LARP_SKIP_INTRO"] = "1"; // the intro movie, straight to the menu
         psi.Environment["LARP_DLSS_PATH"] = Path.Combine(bin, "dlss");
         psi.Environment["LARP_FSR_PATH"] = Path.Combine(bin, "fsr");
         psi.Environment["LARP_DS_TRIGGERS"] = "1";

@@ -14,6 +14,40 @@ public partial class MainWindow : Window
     Preset preset = null!;
     bool loading = true;
     bool onHdd;
+    bool syncing; // the controls are being set from the preset, not by the player
+
+    /// Selects the item whose Tag is `tag`; an unknown value (a hand-edited file) selects nothing.
+    static void Select(System.Windows.Controls.ComboBox box, string tag) =>
+        box.SelectedItem = box.Items.Cast<System.Windows.Controls.ComboBoxItem>().FirstOrDefault(i => (string)i.Tag == tag);
+
+    void AdvancedChanged(object sender, RoutedEventArgs e)
+    {
+        if (loading || syncing || hw == null) return;
+        if (sender is System.Windows.Controls.ComboBox { SelectedItem: System.Windows.Controls.ComboBoxItem { Tag: string tag } } box)
+            state[box == ResBox ? "o_res" : box == UpBox ? "o_mode" : box == FpsBox ? "o_fps" : "o_budget"] = tag;
+        ApplyLook(state.GetValueOrDefault("look", "stable"), force: false);
+    }
+
+    void SharpChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (loading || syncing || hw == null) return;
+        state["o_sharp"] = SharpSlider.Value.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture);
+        ApplyLook(state.GetValueOrDefault("look", "stable"), force: false);
+    }
+
+    void SkipIntroChanged(object sender, RoutedEventArgs e)
+    {
+        if (loading || syncing) return;
+        state["skipintro"] = SkipIntro.IsChecked == true ? "1" : "0";
+        Core.SaveState(state);
+    }
+
+    void ResetAdvanced(object sender, RoutedEventArgs e)
+    {
+        foreach (var k in state.Keys.Where(k => k.StartsWith("o_")).ToList()) state.Remove(k);
+        state.Remove("console");
+        if (hw != null) ApplyLook(state.GetValueOrDefault("look", "stable"), force: true);
+    }
 
     public MainWindow()
     {
@@ -89,9 +123,24 @@ public partial class MainWindow : Window
     void ApplyLook(string look, bool force)
     {
         preset = Core.Pick(hw, look, state.GetValueOrDefault("console", "auto"));
+        // the advanced settings the player changed win over the look's
+        if (state.TryGetValue("o_res", out var res)) preset = preset with { Resolution = res };
+        if (state.TryGetValue("o_mode", out var mode)) preset = mode == "off" ? preset with { Upscaler = "off" } : preset with { Mode = mode, Upscaler = "fsr" };
+        if (state.TryGetValue("o_sharp", out var sharp)) preset = preset with { Sharpening = sharp };
+        if (state.TryGetValue("o_fps", out var fps) && int.TryParse(fps, out var f)) preset = preset with { Fps = f };
+        if (state.TryGetValue("o_budget", out var budget) && int.TryParse(budget, out var b)) preset = preset with { Budget = b };
+        syncing = true;
         (preset.Name switch { "belle" => LookBelle, "fluide" => LookFluide, _ => LookStable }).IsChecked = true;
         (preset.SeriesS ? ConsoleS : ConsoleX).IsChecked = true;
         (state.GetValueOrDefault("prompts") switch { "xbox" => PromptsXbox, "ps" => PromptsPs, "keys" => PromptsKeys, _ => PromptsAuto }).IsChecked = true;
+        SkipIntro.IsChecked = state.GetValueOrDefault("skipintro", "1") == "1";
+        Select(ResBox, preset.Resolution);
+        Select(UpBox, preset.Upscaler == "off" ? "off" : preset.Mode);
+        Select(FpsBox, preset.Fps.ToString());
+        Select(BudgetBox, preset.Budget.ToString());
+        SharpSlider.Value = double.Parse(preset.Sharpening, System.Globalization.CultureInfo.InvariantCulture);
+        SharpText.Text = $"Netteté : {preset.Sharpening}";
+        syncing = false;
         if (force || state.GetValueOrDefault("applied") != preset.Summary)
         {
             Core.Apply(preset);
@@ -124,7 +173,7 @@ public partial class MainWindow : Window
         Say("Lancement du jeu…");
         try
         {
-            Core.Play(preset, state.GetValueOrDefault("prompts", "auto"), line => Dispatcher.BeginInvoke(() =>
+            Core.Play(preset, state.GetValueOrDefault("prompts", "auto"), state.GetValueOrDefault("skipintro", "1") == "1", line => Dispatcher.BeginInvoke(() =>
             {
                 if (world) return;
                 if (Core.WorldReached(line))

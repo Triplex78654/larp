@@ -99,30 +99,75 @@
     </Grid>
 
     <!-- settings panel -->
-    <Border x:Name="SettingsPanel" Visibility="Collapsed" Background="#F20A0C1E" BorderBrush="#33FFFFFF" BorderThickness="1" CornerRadius="8" Width="460" HorizontalAlignment="Center" VerticalAlignment="Center" Padding="28">
-      <StackPanel>
-        <TextBlock Text="RÉGLAGES" FontFamily="{StaticResource Head}" FontSize="26" Margin="0,0,0,16"/>
-        <TextBlock Text="Image" FontWeight="SemiBold" Foreground="{StaticResource Sub}" Margin="0,0,0,8"/>
-        <RadioButton x:Name="LookStable" GroupName="look" Content="Stable : 1440p, FSR Équilibré (recommandé)" Checked="LookChanged"/>
-        <RadioButton x:Name="LookBelle" GroupName="look" Content="Belle : 4K, plus lent" Checked="LookChanged"/>
-        <RadioButton x:Name="LookFluide" GroupName="look" Content="Fluide : 1080p, le plus rapide" Checked="LookChanged"/>
-        <TextBlock Text="Console imitée" FontWeight="SemiBold" Foreground="{StaticResource Sub}" Margin="0,10,0,8"/>
-        <RadioButton x:Name="ConsoleS" GroupName="console" Content="Series S : plus léger (conseillé sous 12 Go de mémoire vidéo)" Checked="ConsoleChanged"/>
-        <RadioButton x:Name="ConsoleX" GroupName="console" Content="Series X : plus de détails (conseillé dès 12 Go)" Checked="ConsoleChanged"/>
-        <TextBlock Text="Icônes des touches dans le jeu" FontWeight="SemiBold" Foreground="{StaticResource Sub}" Margin="0,10,0,8"/>
-        <WrapPanel>
-          <RadioButton x:Name="PromptsAuto" GroupName="prompts" Content="Auto" Margin="0,0,14,0" Checked="PromptsChanged"/>
-          <RadioButton x:Name="PromptsXbox" GroupName="prompts" Content="Manette Xbox" Margin="0,0,14,0" Checked="PromptsChanged"/>
-          <RadioButton x:Name="PromptsPs" GroupName="prompts" Content="Manette PlayStation" Margin="0,0,14,0" Checked="PromptsChanged"/>
-          <RadioButton x:Name="PromptsKeys" GroupName="prompts" Content="Clavier" Checked="PromptsChanged"/>
-        </WrapPanel>
-        <TextBlock Text="Dossier du jeu" FontWeight="SemiBold" Foreground="{StaticResource Sub}" Margin="0,10,0,6"/>
-        <TextBlock x:Name="GameDirText" FontSize="12" Foreground="{StaticResource Dim}" TextWrapping="Wrap"/>
-        <Button Style="{StaticResource Link}" Content="Changer le dossier du jeu" Foreground="{StaticResource Accent}" HorizontalAlignment="Left" Margin="0,6,0,0" Click="PickGame"/>
-        <Button Style="{StaticResource Link}" Content="Préparer mes journaux pour Triplex (zip sur le Bureau)" Foreground="{StaticResource Accent}" HorizontalAlignment="Left" Margin="0,14,0,0" Click="PackLogs"/>
-        <Button Style="{StaticResource Link}" Content="Ouvrir le dossier des journaux" HorizontalAlignment="Left" Margin="0,8,0,0" Click="OpenLogs"/>
-        <Button Style="{StaticResource Link}" Content="Fermer" HorizontalAlignment="Right" Margin="0,18,0,0" FontSize="15" Click="ShowHome"/>
-      </StackPanel>
+    <Border x:Name="SettingsPanel" Visibility="Collapsed" Background="#F20A0C1E" BorderBrush="#33FFFFFF" BorderThickness="1" CornerRadius="8" Width="900" HorizontalAlignment="Center" VerticalAlignment="Center" Padding="28">
+      <Grid>
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="*"/>
+          <ColumnDefinition Width="36"/>
+          <ColumnDefinition Width="*"/>
+        </Grid.ColumnDefinitions>
+        <StackPanel Grid.Column="0">
+          <TextBlock Text="RÉGLAGES" FontFamily="{StaticResource Head}" FontSize="26" Margin="0,0,0,16"/>
+          <TextBlock Text="Image" FontWeight="SemiBold" Foreground="{StaticResource Sub}" Margin="0,0,0,8"/>
+          <RadioButton x:Name="LookStable" GroupName="look" Content="Stable : 1440p, FSR Équilibré (recommandé)" Checked="LookChanged"/>
+          <RadioButton x:Name="LookBelle" GroupName="look" Content="Belle : 4K, plus lent" Checked="LookChanged"/>
+          <RadioButton x:Name="LookFluide" GroupName="look" Content="Fluide : 1080p, le plus rapide" Checked="LookChanged"/>
+          <TextBlock Text="Console imitée" FontWeight="SemiBold" Foreground="{StaticResource Sub}" Margin="0,10,0,8"/>
+          <RadioButton x:Name="ConsoleS" GroupName="console" Content="Series S : plus léger (sous 12 Go de mémoire vidéo)" Checked="ConsoleChanged"/>
+          <RadioButton x:Name="ConsoleX" GroupName="console" Content="Series X : plus de détails (dès 12 Go)" Checked="ConsoleChanged"/>
+          <TextBlock Text="Icônes des touches dans le jeu" FontWeight="SemiBold" Foreground="{StaticResource Sub}" Margin="0,10,0,8"/>
+          <WrapPanel>
+            <RadioButton x:Name="PromptsAuto" GroupName="prompts" Content="Auto" Margin="0,0,14,0" Checked="PromptsChanged"/>
+            <RadioButton x:Name="PromptsXbox" GroupName="prompts" Content="Manette Xbox" Margin="0,0,14,0" Checked="PromptsChanged"/>
+            <RadioButton x:Name="PromptsPs" GroupName="prompts" Content="Manette PlayStation" Margin="0,0,14,0" Checked="PromptsChanged"/>
+            <RadioButton x:Name="PromptsKeys" GroupName="prompts" Content="Clavier" Checked="PromptsChanged"/>
+          </WrapPanel>
+          <TextBlock Text="Démarrage" FontWeight="SemiBold" Foreground="{StaticResource Sub}" Margin="0,10,0,8"/>
+          <CheckBox x:Name="SkipIntro" Content="Passer la cinématique d'intro (direct au menu)" Foreground="White" Checked="SkipIntroChanged" Unchecked="SkipIntroChanged"/>
+          <TextBlock Text="Dossier du jeu" FontWeight="SemiBold" Foreground="{StaticResource Sub}" Margin="0,14,0,6"/>
+          <TextBlock x:Name="GameDirText" FontSize="12" Foreground="{StaticResource Dim}" TextWrapping="Wrap"/>
+          <Button Style="{StaticResource Link}" Content="Changer le dossier du jeu" Foreground="{StaticResource Accent}" HorizontalAlignment="Left" Margin="0,6,0,0" Click="PickGame"/>
+        </StackPanel>
+        <StackPanel Grid.Column="2">
+          <TextBlock Text="RÉGLAGES AVANCÉS" FontFamily="{StaticResource Head}" FontSize="18" Foreground="{StaticResource Sub}" Margin="0,8,0,14"/>
+          <TextBlock Text="Résolution du rendu (plus grande que l'écran = image plus fine)" Foreground="{StaticResource Sub}" Margin="0,0,0,4"/>
+          <ComboBox x:Name="ResBox" SelectionChanged="AdvancedChanged">
+            <ComboBoxItem Tag="1920x1080" Content="1920 × 1080 (1080p)"/>
+            <ComboBoxItem Tag="2560x1440" Content="2560 × 1440 (1440p)"/>
+            <ComboBoxItem Tag="3840x2160" Content="3840 × 2160 (4K)"/>
+          </ComboBox>
+          <TextBlock Text="Upscaler AMD FSR" Foreground="{StaticResource Sub}" Margin="0,10,0,4"/>
+          <ComboBox x:Name="UpBox" SelectionChanged="AdvancedChanged">
+            <ComboBoxItem Tag="native" Content="Natif : anti-aliasing seul, le plus net, le plus lent"/>
+            <ComboBoxItem Tag="ultra quality" Content="Ultra qualité"/>
+            <ComboBoxItem Tag="quality" Content="Qualité"/>
+            <ComboBoxItem Tag="balanced" Content="Équilibré"/>
+            <ComboBoxItem Tag="performance" Content="Performance"/>
+            <ComboBoxItem Tag="ultra performance" Content="Ultra performance : le plus rapide"/>
+            <ComboBoxItem Tag="off" Content="Désactivé (upscaler du jeu)"/>
+          </ComboBox>
+          <TextBlock x:Name="SharpText" Text="Netteté" Foreground="{StaticResource Sub}" Margin="0,10,0,4"/>
+          <Slider x:Name="SharpSlider" Minimum="0" Maximum="1" TickFrequency="0.1" IsSnapToTickEnabled="True" ValueChanged="SharpChanged"/>
+          <TextBlock Text="Images par seconde visées" Foreground="{StaticResource Sub}" Margin="0,10,0,4"/>
+          <ComboBox x:Name="FpsBox" SelectionChanged="AdvancedChanged">
+            <ComboBoxItem Tag="30" Content="30 (celui du jeu, le plus régulier)"/>
+            <ComboBoxItem Tag="40" Content="40"/>
+            <ComboBoxItem Tag="60" Content="60"/>
+          </ComboBox>
+          <TextBlock Text="Mémoire des textures (streaming)" Foreground="{StaticResource Sub}" Margin="0,10,0,4"/>
+          <ComboBox x:Name="BudgetBox" SelectionChanged="AdvancedChanged">
+            <ComboBoxItem Tag="0" Content="Auto : celle du jeu, textures les plus nettes"/>
+            <ComboBoxItem Tag="4000" Content="4000 Mo"/>
+            <ComboBoxItem Tag="3000" Content="3000 Mo"/>
+            <ComboBoxItem Tag="2500" Content="2500 Mo (cartes de moins de 12 Go)"/>
+            <ComboBoxItem Tag="2000" Content="2000 Mo (8 Go)"/>
+          </ComboBox>
+          <Button Style="{StaticResource Link}" Content="Revenir aux réglages conseillés" Foreground="{StaticResource Accent}" HorizontalAlignment="Left" Margin="0,12,0,0" Click="ResetAdvanced"/>
+          <Button Style="{StaticResource Link}" Content="Préparer mes journaux pour Triplex (zip sur le Bureau)" Foreground="{StaticResource Accent}" HorizontalAlignment="Left" Margin="0,18,0,0" Click="PackLogs"/>
+          <Button Style="{StaticResource Link}" Content="Ouvrir le dossier des journaux" HorizontalAlignment="Left" Margin="0,8,0,0" Click="OpenLogs"/>
+          <Button Style="{StaticResource Link}" Content="Fermer" HorizontalAlignment="Right" Margin="0,14,0,0" FontSize="15" Click="ShowHome"/>
+        </StackPanel>
+      </Grid>
     </Border>
   </Grid>
 </Window>
