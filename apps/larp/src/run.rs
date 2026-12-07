@@ -149,27 +149,35 @@ pub fn run(
     //   LARP_PROMPTS=keys|keycaps|keyboard|kb: force PC keyboard key-cap prompts
     //   LARP_PROMPTS=xbox: keep stock Xbox prompts
     {
-        let style = match prompts_asked(std::env::var_os("LARP_PROMPTS").as_deref()) {
+        let asked = prompts_asked(std::env::var_os("LARP_PROMPTS").as_deref());
+        // auto: the start's pick, then the device the player last uses
+        let follow = asked == PromptsAsked::Auto;
+        let style = match asked {
             PromptsAsked::Auto => auto_prompt_style(),
             PromptsAsked::Xbox => None,
             PromptsAsked::Forced(style) => Some(style),
         };
-        if let Some(style) = style {
+        if style.is_some() || follow {
             let label = match style {
-                larp_game::prompts::Style::PlayStation => "PlayStation symbols",
-                larp_game::prompts::Style::KeyCaps => "Keyboard key caps",
+                Some(larp_game::prompts::Style::PlayStation) => "PlayStation symbols",
+                Some(larp_game::prompts::Style::KeyCaps) => "Keyboard key caps",
+                None => "Xbox buttons",
             };
-            
-            if style == larp_game::prompts::Style::KeyCaps
+
+            if (follow || style == Some(larp_game::prompts::Style::KeyCaps))
                 && larp_hle::modules::gameinput::mouse::mnk_enabled()
             {
                 larp_game::prompts::use_bound_keys(
                     larp_hle::modules::gameinput::mouse::bound_keys(),
                 );
             }
-            
+
             if let Some(b) = build {
                 match unsafe { larp_game::prompts::hook::install(&image, b.key_prompts, style) } {
+                    Ok(()) if follow => {
+                        larp_game::prompts::hook::follow(followed_prompt_style);
+                        println!("prompts        {label} at start, then the device last used: hook placed");
+                    }
                     Ok(()) => println!("prompts        {label}: hook placed"),
                     Err(refused) => println!("prompts        {label}: {refused}"),
                 }
@@ -753,6 +761,18 @@ fn prompts_asked(value: Option<&std::ffi::OsStr>) -> PromptsAsked {
         Some("keys" | "keycaps" | "keyboard" | "kb") => PromptsAsked::Forced(Style::KeyCaps),
         _ => PromptsAsked::Auto,
     }
+}
+
+/// The prompt style of the device the player last pressed something on, for
+/// `LARP_PROMPTS=auto`; `None` before any.
+fn followed_prompt_style() -> Option<Option<larp_game::prompts::Style>> {
+    use larp_game::prompts::Style;
+    use larp_hle::modules::gameinput::LastUsed;
+    Some(match larp_hle::modules::gameinput::last_used()? {
+        LastUsed::Keyboard => Some(Style::KeyCaps),
+        LastUsed::Xbox => None,
+        LastUsed::PlayStation => Some(Style::PlayStation),
+    })
 }
 
 /// The prompt style `LARP_PROMPTS=auto` picks, once at start: key caps when
