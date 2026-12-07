@@ -49,7 +49,12 @@ fn dxc() -> PathBuf {
 }
 
 /// Output, shader (`ffx_frameinterpolation_<shader>.hlsl`), extra define.
-const PASSES: [(&str, &str, Option<&str>); 1] = [("interpolation.dxil", "pass", None)];
+const PASSES: [(&str, &str, Option<&str>); 4] = [
+    ("disocclusion.dxil", "disocclusion_mask_pass", None),
+    ("disocclusion-inverted.dxil", "disocclusion_mask_pass", Some("FFX_FRAMEINTERPOLATION_OPTION_INVERTED_DEPTH=1")),
+    ("interpolation.dxil", "pass", None),
+    ("interpolation-no-edge.dxil", "pass", Some("LARP_NO_EDGE_FADE=1")),
+];
 
 fn passes() {
     let fsr3 = Path::new(env!("CARGO_MANIFEST_DIR")).join("ffx/Kits/FidelityFX/framegeneration/fsr3");

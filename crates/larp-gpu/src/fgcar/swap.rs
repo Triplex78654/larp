@@ -17,6 +17,18 @@ use windows::Win32::Graphics::Direct3D12::{
 use windows::core::{GUID, HRESULT, Interface};
 use windows_sys::Win32::System::Memory::{PAGE_READWRITE, VirtualProtect};
 
+/// The disocclusion pass's permutations; only the depth direction matters.
+const DISOCCLUSION: [u128; 8] = [
+    0x65ea28952e20124c42d0b201d611f697,
+    0x69066bbea278225532180a1ba949bc87,
+    0x5083f9e65fa2b31cbfd747e42eac194a,
+    0x965cde2b6e2c1a2c8ed242273a8d0c3e,
+    0x6c946cbe30564cf4b25f560b8d1b24ff,
+    0xaacc252bfd9144d0c612990c36bc794b,
+    0xb6f7960897972fe0b433c3bade10d412,
+    0x40500befd1463504f09f589f7c3f93de,
+];
+
 /// The interpolation pass's permutations; none changes what it does.
 const INTERPOLATION: [u128; 4] = [
     0x42087d2125b40d15faf70440a3b81524,
@@ -25,22 +37,27 @@ const INTERPOLATION: [u128; 4] = [
     0x28d8b64d8cde6d69353fda45537b1c44,
 ];
 
+static DISOCCLUSION_STANDARD: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/disocclusion.dxil"));
+static DISOCCLUSION_INVERTED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/disocclusion-inverted.dxil"));
 static INTERPOLATION_EDGE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/interpolation.dxil"));
+static INTERPOLATION_PLAIN: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/interpolation-no-edge.dxil"));
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Wanted {
+    pub(crate) car: bool,
     pub(crate) edge: bool,
 }
 
 impl Wanted {
     pub(crate) fn any(self) -> bool {
-        self.edge
+        self.car || self.edge
     }
 }
 
 /// Which of AMD's passes were swapped for ours.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Passes {
+    pub(crate) disocclusion: bool,
     pub(crate) interpolation: bool,
 }
 
@@ -49,8 +66,8 @@ static ORIGINAL: AtomicUsize = AtomicUsize::new(0);
 static TABLE: AtomicUsize = AtomicUsize::new(0);
 
 thread_local! {
-    /// While a context is made on this thread: wanted, swapped so far.
-    static MAKING: Cell<Option<(Wanted, Passes)>> = const { Cell::new(None) };
+    /// While a context is made on this thread: depth inverted, wanted, swapped so far.
+    static MAKING: Cell<Option<(bool, Wanted, Passes)>> = const { Cell::new(None) };
 }
 
 /// The checksum of a DXBC container: its bytes 4 to 20.
@@ -100,21 +117,25 @@ fn original() -> &'static ID3D12Device_Vtbl {
 
 /// Runs `f`, which makes a context on `device`, with the passes in `wanted`
 /// swapped for ours; returns which were.
-pub(crate) fn creating<T>(device: &ID3D12Device, wanted: Wanted, f: impl FnOnce() -> T) -> (T, Passes) {
+pub(crate) fn creating<T>(device: &ID3D12Device, inverted: bool, wanted: Wanted, f: impl FnOnce() -> T) -> (T, Passes) {
     if !wanted.any() || !install(device) {
         return (f(), Passes::default());
     }
     MAKING.with(|making| {
-        making.set(Some((wanted, Passes::default())));
+        making.set(Some((inverted, wanted, Passes::default())));
         let made = f();
-        let swapped = making.replace(None).map_or_else(Passes::default, |(_, swapped)| swapped);
+        let swapped = making.replace(None).map_or_else(Passes::default, |(_, _, swapped)| swapped);
         (made, swapped)
     })
 }
 
-fn ours_for(hash: u128, wanted: Wanted) -> Option<(&'static [u8], Passes)> {
-    if wanted.edge && INTERPOLATION.contains(&hash) {
-        Some((INTERPOLATION_EDGE, Passes { interpolation: true }))
+fn ours_for(hash: u128, inverted: bool, wanted: Wanted) -> Option<(&'static [u8], Passes)> {
+    if wanted.car && DISOCCLUSION.contains(&hash) {
+        let ours = if inverted { DISOCCLUSION_INVERTED } else { DISOCCLUSION_STANDARD };
+        Some((ours, Passes { disocclusion: true, interpolation: false }))
+    } else if wanted.any() && INTERPOLATION.contains(&hash) {
+        let ours = if wanted.edge { INTERPOLATION_EDGE } else { INTERPOLATION_PLAIN };
+        Some((ours, Passes { disocclusion: false, interpolation: true }))
     } else {
         None
     }
@@ -132,14 +153,14 @@ unsafe extern "system" fn create_compute(
     unsafe {
         let making = MAKING.with(Cell::get);
         let code = desc.as_ref().map(|asked| asked.CS);
-        let found = making.zip(code).and_then(|((wanted, _), code)| {
+        let found = making.zip(code).and_then(|((inverted, wanted, _), code)| {
             if code.pShaderBytecode.is_null() || code.BytecodeLength < 20 {
                 return None;
             }
             let bytes = std::slice::from_raw_parts(code.pShaderBytecode.cast::<u8>(), 20);
-            ours_for(checksum(bytes)?, wanted)
+            ours_for(checksum(bytes)?, inverted, wanted)
         });
-        let (Some((wanted, mut swapped)), Some((ours, pass))) = (making, found) else {
+        let (Some((inverted, wanted, mut swapped)), Some((ours, pass))) = (making, found) else {
             return create(this, desc, iid, out);
         };
         // AMD's root signature, borrowed; only the bytecode changes.
@@ -147,12 +168,14 @@ unsafe extern "system" fn create_compute(
         patched.CS = D3D12_SHADER_BYTECODE { pShaderBytecode: ours.as_ptr().cast(), BytecodeLength: ours.len() };
         let result = create(this, &*patched, iid, out);
         if result.is_ok() {
+            swapped.disocclusion |= pass.disocclusion;
             swapped.interpolation |= pass.interpolation;
-            MAKING.with(|m| m.set(Some((wanted, swapped))));
+            MAKING.with(|m| m.set(Some((inverted, wanted, swapped))));
             result
         } else {
             tracing::warn!(
                 hr = format_args!("{:#x}", result.0),
+                disocclusion = pass.disocclusion,
                 interpolation = pass.interpolation,
                 "FSR frame generation fixes: our pass was refused; AMD's is used"
             );
@@ -168,7 +191,7 @@ mod tests {
     /// Drivers refuse unsigned DXIL (a checksum of zeroes).
     #[test]
     fn ours_are_signed_dxbc_containers() {
-        for ours in [INTERPOLATION_EDGE] {
+        for ours in [DISOCCLUSION_STANDARD, DISOCCLUSION_INVERTED, INTERPOLATION_EDGE, INTERPOLATION_PLAIN] {
             let length = u32::from_le_bytes(ours[24..28].try_into().unwrap()) as usize;
             assert_eq!(length, ours.len());
             assert!(checksum(ours).is_some_and(|hash| hash != 0));
@@ -176,12 +199,25 @@ mod tests {
     }
 
     #[test]
-    fn the_pass_is_swapped_only_when_asked() {
-        let edge = Wanted { edge: true };
+    fn each_pass_is_swapped_only_when_asked() {
+        let car = Wanted { car: true, edge: false };
+        let edge = Wanted { car: false, edge: true };
+        let both = Wanted { car: true, edge: true };
+        let (d, i) = (
+            Passes { disocclusion: true, interpolation: false },
+            Passes { disocclusion: false, interpolation: true },
+        );
+        let disocclusion = DISOCCLUSION[3];
         let interpolation = INTERPOLATION[2];
-        let ours = |hash, wanted| ours_for(hash, wanted).map(|(o, p): (&[u8], _)| (o.as_ptr(), p));
-        assert_eq!(ours(interpolation, edge), Some((INTERPOLATION_EDGE.as_ptr(), Passes { interpolation: true })));
-        assert!(ours(interpolation, Wanted::default()).is_none());
-        assert!(ours(0x1234, edge).is_none());
+        let ours = |hash, inverted, wanted| ours_for(hash, inverted, wanted).map(|(o, p): (&[u8], _)| (o.as_ptr(), p));
+        assert_eq!(ours(disocclusion, true, car), Some((DISOCCLUSION_INVERTED.as_ptr(), d)));
+        assert_eq!(ours(disocclusion, false, both), Some((DISOCCLUSION_STANDARD.as_ptr(), d)));
+        assert!(ours(disocclusion, false, edge).is_none());
+        // The car fix takes the interpolation pass for its shadow, with the
+        // edge fade only if that is asked for too.
+        assert_eq!(ours(interpolation, false, car), Some((INTERPOLATION_PLAIN.as_ptr(), i)));
+        assert_eq!(ours(interpolation, true, edge), Some((INTERPOLATION_EDGE.as_ptr(), i)));
+        assert_eq!(ours(interpolation, true, both), Some((INTERPOLATION_EDGE.as_ptr(), i)));
+        assert!(ours(0x1234, false, both).is_none());
     }
 }

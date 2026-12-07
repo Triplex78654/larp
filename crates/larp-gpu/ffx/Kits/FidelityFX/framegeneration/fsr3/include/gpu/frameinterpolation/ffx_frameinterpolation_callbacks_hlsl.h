@@ -529,6 +529,11 @@ FfxFloat32x2 LoadInputMotionVector(FfxInt32x2 iPxDilatedMotionVectorPos)
     {
         return r_input_distortion_field.SampleLevel(s_LinearClamp, fUv, 0);
     }
+    // LARP: one texel of the field, unfiltered (crates/larp-gpu/src/fgcar).
+    FfxFloat32x2 LoadDistortionField(FFX_PARAMETER_IN FfxInt32x2 iPxPos)
+    {
+        return r_input_distortion_field.Load(FfxInt32x3(iPxPos, 0));
+    }
 #endif
 
 ///////////////////////////////////////////////

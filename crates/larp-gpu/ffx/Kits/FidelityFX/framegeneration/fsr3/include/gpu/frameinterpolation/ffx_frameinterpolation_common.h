@@ -366,6 +366,42 @@ void LoadInpaintedGameFieldMv(FfxFloat32x2 fUv, out VectorFieldEntry vfElement)
     vfElement.bPosOutside = !IsUvInside(fUv + vfElement.fMotionVector);
     vfElement.fVelocity   = length(vfElement.fMotionVector);
 }
+
+// LARP: the player's car (crates/larp-gpu/src/fgcar). Just below the car the
+// forward-splatted field has a hole: that road was under the car in one real
+// frame. AMD fills it from the inpainting pyramid, whose coarse levels mix in
+// the car's own still vectors, so the road there moves too slowly in a box
+// under the car, cut off by a line where real vectors start again. Next to the
+// car the patched passes take instead the nearest valid vector straight below
+// (the road coming out from under the car).
+void LarpFillGameMvBelow(FfxFloat32x2 fUv, inout VectorFieldEntry vfElement)
+{
+    if (!vfElement.bInPainted)
+    {
+        return;
+    }
+    const FfxInt32x2 iSize = RenderSize();
+    const FfxInt32x2 iPx = FfxInt32x2(fUv * iSize);
+    const FfxInt32 iStep = ffxMax(1, iSize.y / 270);
+    for (FfxInt32 k = 1; k <= 64; ++k)
+    {
+        const FfxInt32 y = iPx.y + k * iStep;
+        if (y >= iSize.y)
+        {
+            break;
+        }
+        VectorFieldEntry below;
+        UnpackVectorFieldEntries(LoadGameFieldMv(FfxInt32x2(iPx.x, y)), below);
+        if (below.bValid)
+        {
+            vfElement.fMotionVector = below.fMotionVector;
+            vfElement.bNegOutside   = !IsUvInside(fUv - vfElement.fMotionVector);
+            vfElement.bPosOutside   = !IsUvInside(fUv + vfElement.fMotionVector);
+            vfElement.fVelocity     = length(vfElement.fMotionVector);
+            return;
+        }
+    }
+}
 #endif
 #endif
 

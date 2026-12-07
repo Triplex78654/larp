@@ -34,7 +34,7 @@ try {
         Copy-Item (Join-Path $Sdk $f) $to
     }
     # In this order; each pass is built with all of them.
-    foreach ($p in @('fsr3-edge-fade')) {
+    foreach ($p in 'fsr3-car-disocclusion', 'fsr3-edge-fade', 'fsr3-car-shadow') {
         git -C $work apply --whitespace=nowarn (Join-Path $root "patches\$p.patch")
         if ($LASTEXITCODE -ne 0) { throw "$p.patch did not apply: is the SDK v2.4.0?" }
     }
