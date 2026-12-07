@@ -1,9 +1,14 @@
 # FidelityFX frame-interpolation sources
 
-Thirteen files of the
+The sources `build.rs` compiles into the passes `src/fgcar/swap.rs` puts in
+place of AMD's: thirteen files of the
 [FidelityFX SDK](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK)
-v2.4.0 (`7539ae8b`), in its layout, as AMD released them (CRLF line endings).
+v2.4.0 (`7539ae8b`), in its layout, with `patches/fsr3-*.patch` applied.
 MIT-licensed by AMD; each file carries the notice.
 
-They are the frame-interpolation passes of FSR 3.1 and everything they
-include, for patched builds of those passes. Not edited by hand.
+Not edited by hand: change a patch, then run
+`tools/vendor-ffx-fg-sources.ps1 -Sdk <FidelityFX-SDK v2.4.0 checkout>`.
+
+Tested with dxc 1.8.2502.11 (Windows SDK 10.0.26100.0), whose builds are
+byte for byte the DXIL once committed here; another dxc may emit other
+bytes.
