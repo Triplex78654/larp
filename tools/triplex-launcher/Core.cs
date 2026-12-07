@@ -10,7 +10,7 @@ using Microsoft.Win32;
 
 namespace Triplex;
 
-public sealed record Hardware(string Gpu, double VramGb, bool Amd, bool Nvidia, string Cpu, double RamGb, int ScreenW = 0, int ScreenH = 0)
+public sealed record Hardware(string Gpu, double VramGb, bool Amd, bool Nvidia, string Cpu, double RamGb)
 {
     public string Short => $"{Gpu.Replace("AMD ", "").Replace("Radeon ", "").Replace("NVIDIA ", "").Replace("GeForce ", "")} · {VramGb:0} Go · {Cpu} · {RamGb:0} Go";
 }
@@ -87,13 +87,11 @@ public static class Core
         GlobalMemoryStatusEx(ref m);
         bool amd = Regex.IsMatch(gpu, "AMD|Radeon", RegexOptions.IgnoreCase);
         bool nv = Regex.IsMatch(gpu, "NVIDIA|GeForce|RTX|GTX", RegexOptions.IgnoreCase);
-        return new Hardware(gpu, Math.Round(vram / 1073741824.0), amd, nv, cpu, Math.Round(m.Total / 1073741824.0), GetSystemMetrics(0), GetSystemMetrics(1));
+        return new Hardware(gpu, Math.Round(vram / 1073741824.0), amd, nv, cpu, Math.Round(m.Total / 1073741824.0));
     }
 
     /// The settings measured to hold. AMD: Series S with a 2500 MB budget whatever the card, the
     /// pair that stops the RDNA2 device removal (larp #111, #353, #704).
-    [DllImport("user32.dll")] static extern int GetSystemMetrics(int index);
-
     /// Whether the drive holding `dir` is a spinning disk (null: unknown). Storage cmdlets, so no package is needed.
     public static bool? OnHdd(string dir)
     {
@@ -109,16 +107,8 @@ public static class Core
         catch (Exception) { return null; }
     }
 
+    // The resolution may be above the screen's: the game draws at it and scales down, a sharper picture.
     public static Preset Pick(Hardware hw, string look = "stable", string console = "auto")
-    {
-        var p = PickFor(hw, look, console);
-        // never above the screen: the game falls back to it anyway
-        return hw.ScreenH > 0 && int.Parse(p.Resolution.Split('x')[1]) > hw.ScreenH
-            ? p with { Resolution = $"{hw.ScreenW}x{hw.ScreenH}", Mode = "quality" }
-            : p;
-    }
-
-    static Preset PickFor(Hardware hw, string look, string console)
     {
         // v1.2.1 holds as a Series X on RDNA2 with 12 GB and more (30 min on an RX 6750 XT, 95 min on an RX 6950 XT)
         bool s = console switch { "s" => true, "x" => false, _ => hw.VramGb < 12 };
@@ -366,9 +356,7 @@ public static class Core
             && PipelinesLeft("x pipelines (80535 being made) y") == 80535
             && Summarize(["\x1b[32mINFO\x1b[0m 60.0 fps, 98 draws/frame", "the title's render phases are built", "x 30.0 fps, 7000 draws/frame", "x 20.0 fps, 6000 draws/frame"]) is { AvgFps: 25, Crashed: false, ReachedWorld: true }
             && Summarize(["x 60.0 fps, 98 draws/frame", "host GPU failure: removed"]) is { Crashed: true, ReachedWorld: false }
-            && TitleReady("pipelines: every queued one is made, the title gets its input")
-            && Pick(amd16 with { ScreenW = 1920, ScreenH = 1080 }) is { Resolution: "1920x1080", Mode: "quality" }
-            && Pick(amd16 with { ScreenW = 2560, ScreenH = 1440 }).Resolution == "2560x1440";
+            && TitleReady("pipelines: every queued one is made, the title gets its input");
         return ok ? 0 : 1;
     }
 }
