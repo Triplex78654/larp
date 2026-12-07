@@ -11,10 +11,11 @@ use std::process::Command;
 
 fn main() {
     println!("cargo:rerun-if-changed=d3d12ma");
-    passes();
+    // The target's, not the host's: a Windows build made on Linux names its dxc in DXC.
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
+    passes();
     cc::Build::new()
         .cpp(true)
         .std("c++17")
