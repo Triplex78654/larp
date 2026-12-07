@@ -74,6 +74,8 @@ public partial class MainWindow : Window
             GameDirText.Text = dir;
             ApplyLook(state.GetValueOrDefault("look", "stable"), force: !state.ContainsKey("applied"));
             Ready();
+            if (Core.Running()) { PlayBtn.IsEnabled = false; Say("Le jeu est déjà lancé."); }
+            else if (state.GetValueOrDefault("pending") == "1") RecordSession(); // a game ended while the launcher was closed
         }
         catch (Exception e)
         {
@@ -84,8 +86,9 @@ public partial class MainWindow : Window
 
     void ApplyLook(string look, bool force)
     {
-        preset = Core.Pick(hw, look);
+        preset = Core.Pick(hw, look, state.GetValueOrDefault("console", "auto"));
         (preset.Name switch { "belle" => LookBelle, "fluide" => LookFluide, _ => LookStable }).IsChecked = true;
+        (preset.SeriesS ? ConsoleS : ConsoleX).IsChecked = true;
         if (force || state.GetValueOrDefault("applied") != preset.Summary)
         {
             Core.Apply(preset);
@@ -109,7 +112,8 @@ public partial class MainWindow : Window
     void PlayClick(object sender, RoutedEventArgs e)
     {
         PlayBtn.IsEnabled = false;
-        var lines = new List<string>();
+        state["pending"] = "1";
+        Core.SaveState(state);
         int total = 0;
         bool world = false;
         Say("Lancement du jeu…");
@@ -117,7 +121,6 @@ public partial class MainWindow : Window
         {
             Core.Play(preset, line => Dispatcher.BeginInvoke(() =>
             {
-                lines.Add(line);
                 if (world) return;
                 if (Core.WorldReached(line))
                 {
@@ -132,22 +135,47 @@ public partial class MainWindow : Window
                     double done = 1 - (double)left / total;
                     Say($"Préparation des shaders : {done:P0}", $"{left} restants · une seule fois, ne ferme pas le jeu", done);
                 }
-            }), code => Dispatcher.BeginInvoke(() =>
-            {
-                var s = Core.Summarize(lines);
-                var when = DateTime.Now.ToString("dd/MM HH:mm");
-                state["last"] = s.Crashed ? $"{when} · plantage de la carte, envoie tes journaux"
-                    : s.ReachedWorld ? $"{when} · {s.AvgFps:0} fps en moyenne · aucun plantage" : $"{when} · arrêtée avant d'entrer en jeu";
-                Core.SaveState(state);
-                Ready();
-                if (s.Crashed) Say("Le jeu a planté. Ouvre Réglages › journaux et envoie le dossier à Triplex.");
-            }));
+            }), () => Dispatcher.BeginInvoke(() => { Ready(); RecordSession(); }));
         }
         catch (Exception ex)
         {
             Say("Le jeu n'a pas pu démarrer : " + ex.Message);
             PlayBtn.IsEnabled = true;
         }
+    }
+
+    /// Reads the last log, keeps a dated copy of it and shows its summary.
+    void RecordSession()
+    {
+        state.Remove("pending");
+        if (!File.Exists(Core.LastLog)) { Core.SaveState(state); return; }
+        var s = Core.Summarize(Core.ReadLog(Core.LastLog).ToList());
+        var when = File.GetLastWriteTime(Core.LastLog);
+        File.Copy(Core.LastLog, Path.Combine(Core.LogsDir, $"play-{when:yyyyMMdd-HHmm}.log"), true);
+        if (s.ReachedWorld) state["compiled"] = "1";
+        state["last"] = s.Crashed ? $"{when:dd/MM HH:mm} · plantage de la carte, envoie tes journaux"
+            : s.ReachedWorld ? $"{when:dd/MM HH:mm} · {s.AvgFps:0} fps en moyenne · aucun plantage" : $"{when:dd/MM HH:mm} · arrêtée avant d'entrer en jeu";
+        Core.SaveState(state);
+        LastText.Text = state["last"];
+        if (s.Crashed) Say("Le jeu a planté. Clique sur Réglages › « Préparer mes journaux » et envoie le fichier à Triplex.");
+    }
+
+    void ConsoleChanged(object sender, RoutedEventArgs e)
+    {
+        if (loading || hw == null) return;
+        state["console"] = sender == ConsoleX ? "x" : "s";
+        ApplyLook(state.GetValueOrDefault("look", "stable"), force: false);
+    }
+
+    void PackLogs(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var zip = Core.PackLogs();
+            Process.Start("explorer.exe", $"/select,\"{zip}\"");
+            Say("Journaux prêts sur ton Bureau : " + Path.GetFileName(zip) + ". Envoie ce fichier à Triplex.");
+        }
+        catch (Exception ex) { Say("Journaux non préparés : " + ex.Message); }
     }
 
     void LookChanged(object sender, RoutedEventArgs e)

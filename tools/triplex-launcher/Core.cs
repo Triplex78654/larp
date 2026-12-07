@@ -92,11 +92,11 @@ public static class Core
 
     /// The settings measured to hold. AMD: Series S with a 2500 MB budget whatever the card, the
     /// pair that stops the RDNA2 device removal (larp #111, #353, #704).
-    public static Preset Pick(Hardware hw, string look = "stable")
+    public static Preset Pick(Hardware hw, string look = "stable", string console = "auto")
     {
-        bool s = hw.Amd || hw.VramGb < 12;
+        bool s = console switch { "s" => true, "x" => false, _ => hw.Amd || hw.VramGb < 12 };
         int budget = hw.Amd || hw.VramGb < 12 ? 2500 : 4000;
-        if (hw.VramGb > 0 && hw.VramGb < 10) return new("fluide", true, 2000, "1920x1080", "quality", "0.5");
+        if (hw.VramGb > 0 && hw.VramGb < 10) return new("fluide", s, 2000, "1920x1080", "quality", "0.5");
         return look switch
         {
             "belle" => new("belle", s, budget, "3840x2160", "performance", "0.7"),
@@ -220,15 +220,16 @@ public static class Core
     static readonly Regex Fps = new(@" ([0-9.]+) fps,");
 
     /// Starts larp as bin\launch.ps1 does and reports what its log says while it runs.
-    public static Process Play(Preset p, Action<string> line, Action<int> exited)
+    public static Process Play(Preset p, Action<string> line, Action exited)
     {
         var bin = Path.Combine(LarpDir, "bin");
-        var game = Path.Combine(GameDir()!, GameExe);
-        var args = new List<string> { "run", game, "--execute" };
+        var log = LastLog;
+        var args = new List<string> { Path.Combine(bin, "larp.exe"), "run", Path.Combine(GameDir()!, GameExe), "--execute" };
         if (p.SeriesS) args.AddRange(["--console", "series-s"]);
         args.AddRange(["--stream-budget", p.Budget.ToString(), "--", "-skipToIIS"]);
-        var psi = new ProcessStartInfo(Path.Combine(bin, "larp.exe")) { WorkingDirectory = LarpDir, UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true };
-        foreach (var a in args) psi.ArgumentList.Add(a);
+        // cmd writes larp's output to the log itself: the log stays whole if the launcher is closed mid-game
+        var psi = new ProcessStartInfo("cmd.exe") { WorkingDirectory = LarpDir, UseShellExecute = false, CreateNoWindow = true };
+        psi.Arguments = "/d /s /c \"" + string.Join(" ", args.Select(Quote)) + " > " + Quote(log) + " 2>&1\"";
         foreach (var k in psi.Environment.Keys.Where(k => k.StartsWith("LARP_")).ToList()) psi.Environment.Remove(k);
         psi.Environment["LARP_CACHE_DIR"] = Path.Combine(LarpDir, "cache");
         psi.Environment["LARP_DATA_DIR"] = Path.Combine(LarpDir, "data");
@@ -240,16 +241,62 @@ public static class Core
         psi.Environment["LARP_D3D12_DRED"] = "1"; // names the cause if the card is lost
         Directory.CreateDirectory(LogsDir);
         Directory.CreateDirectory(psi.Environment["LARP_CACHE_DIR"]!);
-        var log = new StreamWriter(Path.Combine(LogsDir, "play.log")) { AutoFlush = true };
-        var proc = new Process { StartInfo = psi, EnableRaisingEvents = true };
-        void Got(string? s) { if (s == null) return; lock (log) log.WriteLine(s); line(s); }
-        proc.OutputDataReceived += (_, e) => Got(e.Data);
-        proc.ErrorDataReceived += (_, e) => Got(e.Data);
-        proc.Exited += (_, _) => { proc.WaitForExit(); lock (log) log.Dispose(); exited(proc.ExitCode); };
-        proc.Start();
-        proc.BeginOutputReadLine();
-        proc.BeginErrorReadLine();
+        File.WriteAllText(log, "");
+        var proc = Process.Start(psi)!;
+        Task.Run(async () =>
+        {
+            using var fs = new FileStream(log, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var rd = new StreamReader(fs);
+            var part = "";
+            while (true)
+            {
+                bool ended = proc.HasExited;
+                var chunk = await rd.ReadToEndAsync();
+                if (chunk.Length > 0)
+                {
+                    var lines = (part + chunk).Split('\n');
+                    part = lines[^1];
+                    foreach (var l in lines[..^1]) line(l.TrimEnd('\r'));
+                }
+                if (ended) { if (part.Length > 0) line(part); break; }
+                await Task.Delay(1000);
+            }
+            exited();
+        });
         return proc;
+    }
+
+    /// cmd's own quoting: a value with a space or one of its operators goes in double quotes.
+    public static string Quote(string a) => a.Length > 0 && !a.Any(c => c is ' ' or '&' or '(' or ')' or '^' or '|' or '<' or '>') ? a : "\"" + a.Replace("\"", "") + "\"";
+
+    public static bool Running() => Process.GetProcessesByName("larp").Length > 0;
+
+    public static string LastLog => Path.Combine(LogsDir, "play.log");
+
+    public static IEnumerable<string> ReadLog(string f)
+    {
+        using var fs = new FileStream(f, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        using var rd = new StreamReader(fs);
+        while (rd.ReadLine() is string l) yield return l;
+    }
+
+    /// A zip on the Desktop with what Triplex needs to read a session: the last logs and the
+    /// settings, with the Windows user name taken out of every path.
+    public static string PackLogs()
+    {
+        var zip = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), $"cnf-journaux-{DateTime.Now:yyyyMMdd-HHmm}.zip");
+        var files = Directory.Exists(LogsDir) ? Directory.GetFiles(LogsDir, "play*.log").OrderByDescending(File.GetLastWriteTime).Take(5).ToList() : [];
+        files.AddRange(new[] { StateFile, Path.Combine(LarpDir, "options.ini"), Path.Combine(LarpDir, "data", TitleId, "settings.ini") }.Where(File.Exists));
+        var user = Environment.UserName;
+        using var archive = ZipFile.Open(zip, ZipArchiveMode.Create);
+        foreach (var f in files)
+        {
+            var text = string.Join("\n", ReadLog(f));
+            if (user.Length > 2) text = Regex.Replace(text, Regex.Escape(user), "<utilisateur>", RegexOptions.IgnoreCase);
+            using var w = new StreamWriter(archive.CreateEntry(Path.GetFileName(f)).Open());
+            w.Write(text);
+        }
+        return zip;
     }
 
     public static int? PipelinesLeft(string l) => Making.Match(l) is { Success: true } m ? int.Parse(m.Groups[1].Value) : null;
@@ -278,6 +325,8 @@ public static class Core
             && Pick(nv16) is { SeriesS: false, Budget: 4000 }
             && Pick(amd8) is { Resolution: "1920x1080", Budget: 2000 }
             && Pick(amd16, "belle").Resolution == "3840x2160"
+            && Pick(amd16, "stable", "x").SeriesS == false
+            && Quote(@"D:\Jeux\a b\x.exe") == "\"D:\\Jeux\\a b\\x.exe\"" && Quote("--execute") == "--execute"
             && PipelinesLeft("x pipelines (80535 being made) y") == 80535
             && Summarize(["\x1b[32mINFO\x1b[0m 60.0 fps, a", "the title's render phases are built", "x 30.0 fps, a", "x 20.0 fps, a"]) is { AvgFps: 25, Crashed: false, ReachedWorld: true }
             && Summarize(["render phases are built", "host GPU failure: removed"]).Crashed;
