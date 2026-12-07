@@ -1,0 +1,286 @@
+using System.IO;
+using System.Diagnostics;
+using System.IO.Compression;
+using System.Net.Http;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using Microsoft.Win32;
+
+namespace Triplex;
+
+public sealed record Hardware(string Gpu, double VramGb, bool Amd, bool Nvidia, string Cpu, double RamGb)
+{
+    public string Short => $"{Gpu.Replace("AMD ", "").Replace("Radeon ", "").Replace("NVIDIA ", "").Replace("GeForce ", "")} · {VramGb:0} Go · {Cpu} · {RamGb:0} Go";
+}
+
+/// What the launcher sets: the console larp shows the game, its stream budget, and the picture.
+public sealed record Preset(string Name, bool SeriesS, int Budget, string Resolution, string Mode, string Sharpening)
+{
+    public string Summary => $"{(SeriesS ? "Series S" : "Series X")} · {Resolution.Replace("x", "×")} · FSR {ModeFr} · {Budget} Mo";
+    string ModeFr => Mode switch { "quality" => "Qualité", "balanced" => "Équilibré", "performance" => "Performance", _ => Mode };
+}
+
+public sealed record Release(string Tag, string Name, string Notes, string Url, string? Sha256);
+
+public sealed record Session(double AvgFps, bool Crashed, bool ReachedWorld);
+
+public static class Core
+{
+    public const string Repo = "Triplex78654/larp";
+    public const string GameExe = "game_scarlett_master.exe";
+    public const string TitleId = "7952987A";
+
+    public static readonly string Root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TriplexEdition", "CNF");
+    public static string LarpDir => Path.Combine(Root, "Larp");
+    public static string LogsDir => Path.Combine(LarpDir, "logs");
+    static string StateFile => Path.Combine(Root, "launcher.ini");
+
+    // ---------- state (key = value) ----------
+    public static Dictionary<string, string> LoadState()
+    {
+        var d = new Dictionary<string, string>();
+        if (File.Exists(StateFile))
+            foreach (var l in File.ReadAllLines(StateFile))
+            {
+                var kv = l.Split('=', 2);
+                if (kv.Length == 2) d[kv[0].Trim()] = kv[1].Trim();
+            }
+        return d;
+    }
+
+    public static void SaveState(Dictionary<string, string> d)
+    {
+        Directory.CreateDirectory(Root);
+        File.WriteAllLines(StateFile, d.Select(kv => $"{kv.Key} = {kv.Value}"));
+    }
+
+    // ---------- hardware ----------
+    [StructLayout(LayoutKind.Sequential)]
+    struct MemStatus { public uint Len, Load; public ulong Total, Avail, TotalPage, AvailPage, TotalVirt, AvailVirt, AvailExt; }
+    [DllImport("kernel32.dll")] static extern bool GlobalMemoryStatusEx(ref MemStatus m);
+
+    public static Hardware DetectHardware()
+    {
+        string gpu = "Carte inconnue"; ulong vram = 0;
+        try
+        {
+            using var root = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}");
+            foreach (var sub in root?.GetSubKeyNames() ?? [])
+            {
+                if (!Regex.IsMatch(sub, @"^\d{4}$")) continue;
+                using var a = root!.OpenSubKey(sub);
+                var desc = a?.GetValue("DriverDesc")?.ToString()?.Trim();
+                if (a == null || string.IsNullOrEmpty(desc) || desc.Contains("Microsoft") || desc.Contains("Parsec") || desc.Contains("Virtual")) continue;
+                ulong v = a.GetValue("HardwareInformation.qwMemorySize") switch
+                {
+                    long l => (ulong)l, byte[] b when b.Length >= 8 => BitConverter.ToUInt64(b), _ => 0,
+                };
+                if (v >= vram) { vram = v; gpu = desc; }
+            }
+        }
+        catch { }
+        string cpu = (Registry.LocalMachine.OpenSubKey(@"HARDWARE\DESCRIPTION\System\CentralProcessor\0")?.GetValue("ProcessorNameString")?.ToString() ?? "Processeur").Trim();
+        cpu = Regex.Replace(cpu, @"\s+\d+-Core Processor|\(R\)|\(TM\)|\s+Processor", "").Replace("AMD ", "").Trim();
+        var m = new MemStatus { Len = (uint)Marshal.SizeOf<MemStatus>() };
+        GlobalMemoryStatusEx(ref m);
+        bool amd = Regex.IsMatch(gpu, "AMD|Radeon", RegexOptions.IgnoreCase);
+        bool nv = Regex.IsMatch(gpu, "NVIDIA|GeForce|RTX|GTX", RegexOptions.IgnoreCase);
+        return new Hardware(gpu, Math.Round(vram / 1073741824.0), amd, nv, cpu, Math.Round(m.Total / 1073741824.0));
+    }
+
+    /// The settings measured to hold. AMD: Series S with a 2500 MB budget whatever the card, the
+    /// pair that stops the RDNA2 device removal (larp #111, #353, #704).
+    public static Preset Pick(Hardware hw, string look = "stable")
+    {
+        bool s = hw.Amd || hw.VramGb < 12;
+        int budget = hw.Amd || hw.VramGb < 12 ? 2500 : 4000;
+        if (hw.VramGb > 0 && hw.VramGb < 10) return new("fluide", true, 2000, "1920x1080", "quality", "0.5");
+        return look switch
+        {
+            "belle" => new("belle", s, budget, "3840x2160", "performance", "0.7"),
+            "fluide" => new("fluide", s, budget, "1920x1080", "quality", "0.5"),
+            _ => new("stable", s, budget, "2560x1440", "balanced", "0.7"),
+        };
+    }
+
+    public static void Apply(Preset p)
+    {
+        var opt = Path.Combine(LarpDir, "options.ini");
+        var lines = File.Exists(opt) ? File.ReadAllLines(opt).ToList() : ["frame_rate = 60"];
+        int i = lines.FindIndex(l => Regex.IsMatch(l, @"^\s*stream_budget\s*="));
+        if (i >= 0) lines[i] = $"stream_budget = {p.Budget}"; else lines.Add($"stream_budget = {p.Budget}");
+        File.WriteAllLines(opt, lines);
+
+        var ini = Path.Combine(LarpDir, "data", TitleId, "settings.ini");
+        Directory.CreateDirectory(Path.GetDirectoryName(ini)!);
+        var set = new (string Key, string Val)[] { ("resolution", p.Resolution), ("upscaler", "fsr"), ("upscaler_mode", p.Mode), ("upscaler_sharpening", p.Sharpening) };
+        // larp writes the file with every key and its comments at the first start; before that, these lines are all it needs
+        var text = File.Exists(ini) ? File.ReadAllText(ini) : "[picture]\n";
+        foreach (var (k, v) in set)
+        {
+            var re = new Regex($@"^{k}\s*=.*$", RegexOptions.Multiline);
+            text = re.IsMatch(text) ? re.Replace(text, $"{k} = {v}", 1) : text.Replace("[picture]\n", $"[picture]\n{k} = {v}\n");
+        }
+        File.WriteAllText(ini, text);
+    }
+
+    // ---------- install / update from the fork's releases ----------
+    static readonly HttpClient Http = new() { DefaultRequestHeaders = { { "User-Agent", "triplex-launcher" } }, Timeout = TimeSpan.FromMinutes(30) };
+
+    public static async Task<Release?> LatestRelease(Hardware hw)
+    {
+        using var doc = JsonDocument.Parse(await Http.GetStringAsync($"https://api.github.com/repos/{Repo}/releases/latest"));
+        var r = doc.RootElement;
+        string want = hw.Nvidia && !hw.Amd ? "windows-FULL.zip" : "windows-amd-FULL.zip";
+        foreach (var a in r.GetProperty("assets").EnumerateArray())
+        {
+            var name = a.GetProperty("name").GetString() ?? "";
+            if (!name.EndsWith(want)) continue;
+            string? sha = a.TryGetProperty("digest", out var d) ? d.GetString()?.Replace("sha256:", "") : null;
+            return new(r.GetProperty("tag_name").GetString()!, r.GetProperty("name").GetString() ?? "", r.GetProperty("body").GetString() ?? "", a.GetProperty("browser_download_url").GetString()!, sha);
+        }
+        return null;
+    }
+
+    /// Downloads the FULL zip, checks its SHA-256, and lays it over the install, keeping the
+    /// player's own files (options, controls, game folder, cache, saves, logs).
+    public static async Task Install(Release rel, IProgress<double> progress)
+    {
+        Directory.CreateDirectory(Root);
+        var zip = Path.Combine(Root, "download.zip");
+        using (var resp = await Http.GetAsync(rel.Url, HttpCompletionOption.ResponseHeadersRead))
+        {
+            resp.EnsureSuccessStatusCode();
+            long total = resp.Content.Headers.ContentLength ?? 0, done = 0;
+            await using var src = await resp.Content.ReadAsStreamAsync();
+            await using var dst = File.Create(zip);
+            var buf = new byte[1 << 20];
+            for (int n; (n = await src.ReadAsync(buf)) > 0;)
+            {
+                await dst.WriteAsync(buf.AsMemory(0, n));
+                done += n;
+                if (total > 0) progress.Report((double)done / total);
+            }
+        }
+        if (rel.Sha256 != null)
+        {
+            await using var f = File.OpenRead(zip);
+            var got = Convert.ToHexString(await SHA256.HashDataAsync(f));
+            if (!got.Equals(rel.Sha256, StringComparison.OrdinalIgnoreCase))
+            {
+                File.Delete(zip);
+                throw new InvalidDataException("le fichier téléchargé est abîmé (empreinte différente), réessaie");
+            }
+        }
+        string[] keep = ["options.ini", "controls.ini", "game-dir.txt"];
+        using (var archive = ZipFile.OpenRead(zip))
+            foreach (var e in archive.Entries)
+            {
+                var rel_ = e.FullName.StartsWith("Larp/") ? e.FullName[5..] : e.FullName;
+                if (rel_.Length == 0 || rel_.EndsWith('/')) continue;
+                var dest = Path.GetFullPath(Path.Combine(LarpDir, rel_));
+                if (!dest.StartsWith(LarpDir + Path.DirectorySeparatorChar)) continue; // a zip entry may not climb out
+                if (keep.Contains(rel_) && File.Exists(dest)) continue;
+                Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
+                e.ExtractToFile(dest, true);
+            }
+        File.Delete(zip);
+    }
+
+    // ---------- the game's folder ----------
+    public static string? GameDir()
+    {
+        var f = Path.Combine(LarpDir, "game-dir.txt");
+        if (!File.Exists(f)) return null;
+        var d = File.ReadLines(f).FirstOrDefault()?.Trim();
+        return d != null && File.Exists(Path.Combine(d, GameExe)) ? d : null;
+    }
+
+    public static void SetGameDir(string dir) => File.WriteAllText(Path.Combine(LarpDir, "game-dir.txt"), dir + Environment.NewLine);
+
+    public static string? FindGame(CancellationToken ct)
+    {
+        var opts = new EnumerationOptions { RecurseSubdirectories = true, MaxRecursionDepth = 6, IgnoreInaccessible = true, AttributesToSkip = FileAttributes.System | FileAttributes.ReparsePoint };
+        string[] skip = [@"\Windows\", @"\Program Files\WindowsApps\", @"\$Recycle.Bin\", @"\AppData\"];
+        var hits = new List<string>();
+        foreach (var drive in DriveInfo.GetDrives().Where(d => d.DriveType == DriveType.Fixed && d.IsReady))
+            foreach (var hit in Directory.EnumerateFiles(drive.RootDirectory.FullName, GameExe, opts))
+            {
+                ct.ThrowIfCancellationRequested();
+                if (!skip.Any(s => hit.Contains(s, StringComparison.OrdinalIgnoreCase))) hits.Add(Path.GetDirectoryName(hit)!);
+            }
+        // a lone copy of the .exe (in Downloads, say) is not the game: the whole build has the most beside it
+        return hits.MaxBy(d => Directory.EnumerateFileSystemEntries(d).Count());
+    }
+
+    // ---------- play ----------
+    static readonly Regex Making = new(@"\((\d+) being made\)");
+    static readonly Regex Fps = new(@" ([0-9.]+) fps,");
+
+    /// Starts larp as bin\launch.ps1 does and reports what its log says while it runs.
+    public static Process Play(Preset p, Action<string> line, Action<int> exited)
+    {
+        var bin = Path.Combine(LarpDir, "bin");
+        var game = Path.Combine(GameDir()!, GameExe);
+        var args = new List<string> { "run", game, "--execute" };
+        if (p.SeriesS) args.AddRange(["--console", "series-s"]);
+        args.AddRange(["--stream-budget", p.Budget.ToString(), "--", "-skipToIIS"]);
+        var psi = new ProcessStartInfo(Path.Combine(bin, "larp.exe")) { WorkingDirectory = LarpDir, UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true };
+        foreach (var a in args) psi.ArgumentList.Add(a);
+        foreach (var k in psi.Environment.Keys.Where(k => k.StartsWith("LARP_")).ToList()) psi.Environment.Remove(k);
+        psi.Environment["LARP_CACHE_DIR"] = Path.Combine(LarpDir, "cache");
+        psi.Environment["LARP_DATA_DIR"] = Path.Combine(LarpDir, "data");
+        psi.Environment["LARP_FRAME_RATE"] = "60";
+        psi.Environment["LARP_DLSS_PATH"] = Path.Combine(bin, "dlss");
+        psi.Environment["LARP_FSR_PATH"] = Path.Combine(bin, "fsr");
+        psi.Environment["LARP_DS_TRIGGERS"] = "1";
+        psi.Environment["LARP_PROMPTS"] = "auto";
+        psi.Environment["LARP_D3D12_DRED"] = "1"; // names the cause if the card is lost
+        Directory.CreateDirectory(LogsDir);
+        Directory.CreateDirectory(psi.Environment["LARP_CACHE_DIR"]!);
+        var log = new StreamWriter(Path.Combine(LogsDir, "play.log")) { AutoFlush = true };
+        var proc = new Process { StartInfo = psi, EnableRaisingEvents = true };
+        void Got(string? s) { if (s == null) return; lock (log) log.WriteLine(s); line(s); }
+        proc.OutputDataReceived += (_, e) => Got(e.Data);
+        proc.ErrorDataReceived += (_, e) => Got(e.Data);
+        proc.Exited += (_, _) => { proc.WaitForExit(); lock (log) log.Dispose(); exited(proc.ExitCode); };
+        proc.Start();
+        proc.BeginOutputReadLine();
+        proc.BeginErrorReadLine();
+        return proc;
+    }
+
+    public static int? PipelinesLeft(string l) => Making.Match(l) is { Success: true } m ? int.Parse(m.Groups[1].Value) : null;
+    public static bool WorldReached(string l) => l.Contains("render phases are built");
+
+    public static Session Summarize(IEnumerable<string> lines)
+    {
+        bool world = false, crash = false; double sum = 0; int n = 0;
+        foreach (var raw in lines)
+        {
+            var l = Regex.Replace(raw, @"\x1b\[[0-9;]*m", "");
+            if (WorldReached(l)) world = true;
+            if (l.Contains("host GPU failure")) crash = true;
+            if (world && Fps.Match(l) is { Success: true } m && double.TryParse(m.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture, out var f)) { sum += f; n++; }
+        }
+        return new(n > 0 ? Math.Round(sum / n, 1) : 0, crash, world);
+    }
+
+    /// Run with --selftest: exit code 0 when the rules above hold.
+    public static int SelfTest()
+    {
+        var amd16 = new Hardware("AMD Radeon RX 6950 XT", 16, true, false, "Ryzen 7 5800X3D", 32);
+        var nv16 = new Hardware("NVIDIA GeForce RTX 4080", 16, false, true, "x", 32);
+        var amd8 = new Hardware("AMD Radeon RX 6600", 8, true, false, "x", 16);
+        bool ok = Pick(amd16) is { SeriesS: true, Budget: 2500, Resolution: "2560x1440" }
+            && Pick(nv16) is { SeriesS: false, Budget: 4000 }
+            && Pick(amd8) is { Resolution: "1920x1080", Budget: 2000 }
+            && Pick(amd16, "belle").Resolution == "3840x2160"
+            && PipelinesLeft("x pipelines (80535 being made) y") == 80535
+            && Summarize(["\x1b[32mINFO\x1b[0m 60.0 fps, a", "the title's render phases are built", "x 30.0 fps, a", "x 20.0 fps, a"]) is { AvgFps: 25, Crashed: false, ReachedWorld: true }
+            && Summarize(["render phases are built", "host GPU failure: removed"]).Crashed;
+        return ok ? 0 : 1;
+    }
+}

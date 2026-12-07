@@ -1,0 +1,206 @@
+using System.IO;
+using System.Diagnostics;
+using System.Windows;
+using System.Windows.Input;
+using System.Windows.Media.Imaging;
+using Microsoft.Win32;
+
+namespace Triplex;
+
+public partial class MainWindow : Window
+{
+    readonly Dictionary<string, string> state = Core.LoadState();
+    Hardware hw = null!;
+    Preset preset = null!;
+    bool loading = true;
+
+    public MainWindow()
+    {
+        InitializeComponent();
+        ShowBackground();
+        Loaded += async (_, _) => await Prepare();
+    }
+
+    void Say(string status, string details = "", double? progress = null)
+    {
+        Status.Text = status;
+        Details.Text = details;
+        Bar.IsIndeterminate = progress == null;
+        if (progress is double p) Bar.Value = p;
+    }
+
+    async Task Prepare()
+    {
+        try
+        {
+            hw = Core.DetectHardware();
+            HwText.Text = hw.Short;
+
+            Say("Recherche de la dernière version de CNF…");
+            Release? rel = null;
+            try { rel = await Core.LatestRelease(hw); }
+            catch (Exception) { }
+            bool installed = File.Exists(Path.Combine(Core.LarpDir, "bin", "larp.exe"));
+            if (rel != null)
+            {
+                NewsTitle.Text = rel.Name;
+                NewsBody.Text = rel.Notes.Split('\n').Select(l => l.Trim()).FirstOrDefault(l => l.Length > 0 && !l.StartsWith('#') && !l.StartsWith('|'))?.Replace("`", "").Replace("**", "") ?? "";
+                if (!installed || state.GetValueOrDefault("version") != rel.Tag)
+                {
+                    Say($"Téléchargement de CNF {rel.Tag}…", "Environ 130 Mo, une seule fois", 0);
+                    await Core.Install(rel, new Progress<double>(p => Say($"Téléchargement de CNF {rel.Tag}… {p:P0}", "Environ 130 Mo, une seule fois", p)));
+                    state["version"] = rel.Tag;
+                    Core.SaveState(state);
+                    installed = true;
+                }
+            }
+            else NewsTitle.Text = "Pas de connexion : version installée gardée";
+            if (!installed) { Say("Impossible de télécharger CNF. Vérifie ta connexion internet, puis relance le launcher."); return; }
+            Kicker.Text = $"TRIPLEX EDITION · {state.GetValueOrDefault("version", "")}";
+
+            var dir = Core.GameDir();
+            if (dir == null)
+            {
+                Say("Recherche du jeu sur tes disques…", "Ça peut prendre une minute");
+                dir = await Task.Run(() => Core.FindGame(CancellationToken.None));
+                if (dir == null)
+                {
+                    Say("Jeu introuvable. Clique sur « Choisir le dossier du jeu » et montre le dossier du jeu.");
+                    PickGameBtn.Visibility = Visibility.Visible;
+                    return;
+                }
+                Core.SetGameDir(dir);
+            }
+            GameDirText.Text = dir;
+            ApplyLook(state.GetValueOrDefault("look", "stable"), force: !state.ContainsKey("applied"));
+            Ready();
+        }
+        catch (Exception e)
+        {
+            Say("Un problème est survenu : " + e.Message);
+        }
+        finally { loading = false; }
+    }
+
+    void ApplyLook(string look, bool force)
+    {
+        preset = Core.Pick(hw, look);
+        (preset.Name switch { "belle" => LookBelle, "fluide" => LookFluide, _ => LookStable }).IsChecked = true;
+        if (force || state.GetValueOrDefault("applied") != preset.Summary)
+        {
+            Core.Apply(preset);
+            state["applied"] = preset.Summary;
+        }
+        state["look"] = preset.Name;
+        Core.SaveState(state);
+        Details.Text = preset.Summary + " · choisi pour ta carte";
+    }
+
+    void Ready()
+    {
+        PickGameBtn.Visibility = Visibility.Collapsed;
+        PlayBtn.IsEnabled = true;
+        Lead.Text = "Ton PC est vérifié, le jeu est trouvé et les réglages sont choisis pour ta carte. Il ne reste qu'à jouer.";
+        Say(state.GetValueOrDefault("compiled") == "1" ? "Prêt à jouer." : "Prêt. Le premier lancement prépare les shaders : 30 à 60 min, une seule fois.", preset.Summary + " · choisi pour ta carte", 0);
+        if (state.TryGetValue("last", out var last)) LastText.Text = last;
+        PlayBtn.Focus();
+    }
+
+    void PlayClick(object sender, RoutedEventArgs e)
+    {
+        PlayBtn.IsEnabled = false;
+        var lines = new List<string>();
+        int total = 0;
+        bool world = false;
+        Say("Lancement du jeu…");
+        try
+        {
+            Core.Play(preset, line => Dispatcher.BeginInvoke(() =>
+            {
+                lines.Add(line);
+                if (world) return;
+                if (Core.WorldReached(line))
+                {
+                    world = true;
+                    Say("En jeu ! Si l'écran reste gris, appuie sur Entrée (ou A à la manette).", preset.Summary, 1);
+                    state["compiled"] = "1";
+                    Core.SaveState(state);
+                }
+                else if (Core.PipelinesLeft(line) is int left && left > 0)
+                {
+                    total = Math.Max(total, left);
+                    double done = 1 - (double)left / total;
+                    Say($"Préparation des shaders : {done:P0}", $"{left} restants · une seule fois, ne ferme pas le jeu", done);
+                }
+            }), code => Dispatcher.BeginInvoke(() =>
+            {
+                var s = Core.Summarize(lines);
+                var when = DateTime.Now.ToString("dd/MM HH:mm");
+                state["last"] = s.Crashed ? $"{when} · plantage de la carte, envoie tes journaux"
+                    : s.ReachedWorld ? $"{when} · {s.AvgFps:0} fps en moyenne · aucun plantage" : $"{when} · arrêtée avant d'entrer en jeu";
+                Core.SaveState(state);
+                Ready();
+                if (s.Crashed) Say("Le jeu a planté. Ouvre Réglages › journaux et envoie le dossier à Triplex.");
+            }));
+        }
+        catch (Exception ex)
+        {
+            Say("Le jeu n'a pas pu démarrer : " + ex.Message);
+            PlayBtn.IsEnabled = true;
+        }
+    }
+
+    void LookChanged(object sender, RoutedEventArgs e)
+    {
+        if (loading || hw == null) return;
+        ApplyLook(sender == LookBelle ? "belle" : sender == LookFluide ? "fluide" : "stable", force: false);
+    }
+
+    void PickGame(object sender, RoutedEventArgs e)
+    {
+        var d = new OpenFolderDialog { Title = "Le dossier du jeu (celui qui contient " + Core.GameExe + ")" };
+        if (d.ShowDialog(this) != true) return;
+        if (!File.Exists(Path.Combine(d.FolderName, Core.GameExe)))
+        {
+            Say("Ce n'est pas le bon dossier : il doit contenir " + Core.GameExe + ".");
+            PickGameBtn.Visibility = Visibility.Visible;
+            return;
+        }
+        Core.SetGameDir(d.FolderName);
+        GameDirText.Text = d.FolderName;
+        if (hw != null && preset == null) ApplyLook(state.GetValueOrDefault("look", "stable"), force: true);
+        if (preset != null) Ready();
+    }
+
+    void PickBack(object sender, RoutedEventArgs e)
+    {
+        var d = new OpenFileDialog { Filter = "Images|*.jpg;*.jpeg;*.png;*.bmp;*.webp" };
+        if (d.ShowDialog(this) != true) return;
+        Directory.CreateDirectory(Core.Root);
+        var dest = Path.Combine(Core.Root, "fond" + Path.GetExtension(d.FileName));
+        File.Copy(d.FileName, dest, true);
+        state["background"] = dest;
+        Core.SaveState(state);
+        ShowBackground();
+    }
+
+    void ShowBackground()
+    {
+        if (!state.TryGetValue("background", out var f) || !File.Exists(f)) return;
+        var img = new BitmapImage();
+        img.BeginInit();
+        img.CacheOption = BitmapCacheOption.OnLoad; // keeps the file free to be replaced
+        img.UriSource = new Uri(f);
+        img.EndInit();
+        CustomBack.Source = img;
+        DrawnBack.Visibility = Visibility.Collapsed;
+    }
+
+    void ShowSettings(object s, RoutedEventArgs e) => SettingsPanel.Visibility = Visibility.Visible;
+    void ShowHome(object s, RoutedEventArgs e) => SettingsPanel.Visibility = Visibility.Collapsed;
+    void OpenHelp(object s, RoutedEventArgs e) => Process.Start(new ProcessStartInfo($"https://github.com/{Core.Repo}/releases/latest") { UseShellExecute = true });
+    void OpenLogs(object s, RoutedEventArgs e) { Directory.CreateDirectory(Core.LogsDir); Process.Start(new ProcessStartInfo(Core.LogsDir) { UseShellExecute = true }); }
+    void Drag(object s, MouseButtonEventArgs e) { if (e.ChangedButton == MouseButton.Left) DragMove(); }
+    void MinWin(object s, RoutedEventArgs e) => WindowState = WindowState.Minimized;
+    void CloseWin(object s, RoutedEventArgs e) => Close();
+}

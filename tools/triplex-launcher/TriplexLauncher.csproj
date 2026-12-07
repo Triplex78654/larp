@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>TRIPLEX EDITION CNF</AssemblyName>
+    <RootNamespace>Triplex</RootNamespace>
+    <Version>1.0.0</Version>
+    <Product>TRIPLEX EDITION CNF</Product>
+    <Description>One-click launcher for larp: installs and updates it, finds the game, picks settings for the PC.</Description>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <!-- self-contained so a friend with no .NET installed can double-click it -->
+    <SelfContained>true</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <DebugType>none</DebugType>
+    <Deterministic>true</Deterministic>
+    <PathMap>$(MSBuildProjectDirectory)=.</PathMap>
+  </PropertyGroup>
+</Project>
