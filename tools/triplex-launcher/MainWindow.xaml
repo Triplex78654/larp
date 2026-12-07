@@ -109,6 +109,13 @@
         <TextBlock Text="Console imitée" FontWeight="SemiBold" Foreground="{StaticResource Sub}" Margin="0,10,0,8"/>
         <RadioButton x:Name="ConsoleS" GroupName="console" Content="Series S : la plus stable (conseillée)" Checked="ConsoleChanged"/>
         <RadioButton x:Name="ConsoleX" GroupName="console" Content="Series X : plus de détails, peut planter sur les AMD RX 6000" Checked="ConsoleChanged"/>
+        <TextBlock Text="Icônes des touches dans le jeu" FontWeight="SemiBold" Foreground="{StaticResource Sub}" Margin="0,10,0,8"/>
+        <WrapPanel>
+          <RadioButton x:Name="PromptsAuto" GroupName="prompts" Content="Auto" Margin="0,0,14,0" Checked="PromptsChanged"/>
+          <RadioButton x:Name="PromptsXbox" GroupName="prompts" Content="Manette Xbox" Margin="0,0,14,0" Checked="PromptsChanged"/>
+          <RadioButton x:Name="PromptsPs" GroupName="prompts" Content="Manette PlayStation" Margin="0,0,14,0" Checked="PromptsChanged"/>
+          <RadioButton x:Name="PromptsKeys" GroupName="prompts" Content="Clavier" Checked="PromptsChanged"/>
+        </WrapPanel>
         <TextBlock Text="Dossier du jeu" FontWeight="SemiBold" Foreground="{StaticResource Sub}" Margin="0,10,0,6"/>
         <TextBlock x:Name="GameDirText" FontSize="12" Foreground="{StaticResource Dim}" TextWrapping="Wrap"/>
         <Button Style="{StaticResource Link}" Content="Changer le dossier du jeu" Foreground="{StaticResource Accent}" HorizontalAlignment="Left" Margin="0,6,0,0" Click="PickGame"/>

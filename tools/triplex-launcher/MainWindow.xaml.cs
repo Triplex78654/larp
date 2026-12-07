@@ -89,6 +89,7 @@ public partial class MainWindow : Window
         preset = Core.Pick(hw, look, state.GetValueOrDefault("console", "auto"));
         (preset.Name switch { "belle" => LookBelle, "fluide" => LookFluide, _ => LookStable }).IsChecked = true;
         (preset.SeriesS ? ConsoleS : ConsoleX).IsChecked = true;
+        (state.GetValueOrDefault("prompts") switch { "xbox" => PromptsXbox, "ps" => PromptsPs, "keys" => PromptsKeys, _ => PromptsAuto }).IsChecked = true;
         if (force || state.GetValueOrDefault("applied") != preset.Summary)
         {
             Core.Apply(preset);
@@ -119,7 +120,7 @@ public partial class MainWindow : Window
         Say("Lancement du jeu…");
         try
         {
-            Core.Play(preset, line => Dispatcher.BeginInvoke(() =>
+            Core.Play(preset, state.GetValueOrDefault("prompts", "auto"), line => Dispatcher.BeginInvoke(() =>
             {
                 if (world) return;
                 if (Core.WorldReached(line))
@@ -165,6 +166,13 @@ public partial class MainWindow : Window
         if (loading || hw == null) return;
         state["console"] = sender == ConsoleX ? "x" : "s";
         ApplyLook(state.GetValueOrDefault("look", "stable"), force: false);
+    }
+
+    void PromptsChanged(object sender, RoutedEventArgs e)
+    {
+        if (loading) return;
+        state["prompts"] = sender == PromptsXbox ? "xbox" : sender == PromptsPs ? "ps" : sender == PromptsKeys ? "keys" : "auto";
+        Core.SaveState(state);
     }
 
     void PackLogs(object sender, RoutedEventArgs e)

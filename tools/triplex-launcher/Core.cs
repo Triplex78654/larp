@@ -220,7 +220,7 @@ public static class Core
     static readonly Regex Fps = new(@" ([0-9.]+) fps,");
 
     /// Starts larp as bin\launch.ps1 does and reports what its log says while it runs.
-    public static Process Play(Preset p, Action<string> line, Action exited)
+    public static Process Play(Preset p, string prompts, Action<string> line, Action exited)
     {
         var bin = Path.Combine(LarpDir, "bin");
         var log = LastLog;
@@ -237,7 +237,7 @@ public static class Core
         psi.Environment["LARP_DLSS_PATH"] = Path.Combine(bin, "dlss");
         psi.Environment["LARP_FSR_PATH"] = Path.Combine(bin, "fsr");
         psi.Environment["LARP_DS_TRIGGERS"] = "1";
-        psi.Environment["LARP_PROMPTS"] = "auto";
+        psi.Environment["LARP_PROMPTS"] = prompts is "xbox" or "ps" or "keys" ? prompts : "auto";
         psi.Environment["LARP_D3D12_DRED"] = "1"; // names the cause if the card is lost
         Directory.CreateDirectory(LogsDir);
         Directory.CreateDirectory(psi.Environment["LARP_CACHE_DIR"]!);
