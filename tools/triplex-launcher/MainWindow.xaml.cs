@@ -15,6 +15,7 @@ public partial class MainWindow : Window
     bool loading = true;
     bool onHdd;
     bool syncing; // the controls are being set from the preset, not by the player
+    Release? latest; // the fork's newest release, when it could be read
 
     /// Selects the item whose Tag is `tag`; an unknown value (a hand-edited file) selects nothing.
     static void Select(System.Windows.Controls.ComboBox box, string tag) =>
@@ -39,6 +40,13 @@ public partial class MainWindow : Window
     {
         if (loading || syncing) return;
         state["skipintro"] = SkipIntro.IsChecked == true ? "1" : "0";
+        Core.SaveState(state);
+    }
+
+    void BorderlessChanged(object sender, RoutedEventArgs e)
+    {
+        if (loading || syncing) return;
+        state["borderless"] = Borderless.IsChecked == true ? "1" : "0";
         Core.SaveState(state);
     }
 
@@ -80,13 +88,17 @@ public partial class MainWindow : Window
             {
                 NewsTitle.Text = rel.Name;
                 NewsBody.Text = rel.Notes.Split('\n').Select(l => l.Trim()).FirstOrDefault(l => l.Length > 0 && !l.StartsWith('#') && !l.StartsWith('|'))?.Replace("`", "").Replace("**", "") ?? "";
-                if (!installed || state.GetValueOrDefault("version") != rel.Tag)
+                latest = rel;
+                if (!installed)
                 {
-                    Say($"Téléchargement de CNF {rel.Tag}…", "Environ 130 Mo, une seule fois", 0);
-                    await Core.Install(rel, new Progress<double>(p => Say($"Téléchargement de CNF {rel.Tag}… {p:P0}", "Environ 130 Mo, une seule fois", p)));
-                    state["version"] = rel.Tag;
-                    Core.SaveState(state);
+                    await InstallLarp(rel);
                     installed = true;
+                }
+                // a newer fork release (CNF or the launcher) waits for the player's click
+                else if (state.GetValueOrDefault("version") != rel.Tag || Core.LauncherOutdated(rel))
+                {
+                    UpdateBtn.Visibility = Visibility.Visible;
+                    NewsTitle.Text = "Nouvelle version : " + rel.Name;
                 }
             }
             else NewsTitle.Text = "Pas de connexion : version installée gardée";
@@ -134,6 +146,7 @@ public partial class MainWindow : Window
         (preset.SeriesS ? ConsoleS : ConsoleX).IsChecked = true;
         (state.GetValueOrDefault("prompts") switch { "xbox" => PromptsXbox, "ps" => PromptsPs, "keys" => PromptsKeys, _ => PromptsAuto }).IsChecked = true;
         SkipIntro.IsChecked = state.GetValueOrDefault("skipintro", "1") == "1";
+        Borderless.IsChecked = state.GetValueOrDefault("borderless", "1") == "1";
         Select(ResBox, preset.Resolution);
         Select(UpBox, preset.Upscaler == "off" ? "off" : preset.Mode);
         Select(FpsBox, preset.Fps.ToString());
@@ -149,6 +162,43 @@ public partial class MainWindow : Window
         state["look"] = preset.Name;
         Core.SaveState(state);
         Details.Text = preset.Summary + " · choisi pour ta carte";
+    }
+
+    async Task InstallLarp(Release rel)
+    {
+        Say($"Téléchargement de CNF {rel.Tag}…", "Environ 130 Mo · tes sauvegardes, réglages et shaders sont gardés", 0);
+        await Core.Install(rel, new Progress<double>(p => Say($"Téléchargement de CNF {rel.Tag}… {p:P0}", "Environ 130 Mo · tes sauvegardes, réglages et shaders sont gardés", p)));
+        state["version"] = rel.Tag;
+        Core.SaveState(state);
+    }
+
+    async void UpdateClick(object sender, RoutedEventArgs e)
+    {
+        if (latest is not Release rel) return;
+        if (Core.Running()) { Say("Ferme le jeu avant de mettre à jour."); return; }
+        UpdateBtn.IsEnabled = PlayBtn.IsEnabled = false;
+        try
+        {
+            if (state.GetValueOrDefault("version") != rel.Tag) await InstallLarp(rel);
+            Kicker.Text = $"TRIPLEX EDITION · {rel.Tag}";
+            if (Core.LauncherOutdated(rel))
+            {
+                Say("Mise à jour du launcher…", "Il se relance tout seul", 0);
+                await Core.UpdateLauncher(rel, new Progress<double>(p => Say($"Mise à jour du launcher… {p:P0}", "Il se relance tout seul", p)));
+                Application.Current.Shutdown();
+                return;
+            }
+            UpdateBtn.Visibility = Visibility.Collapsed;
+            NewsTitle.Text = rel.Name;
+            if (preset != null) { ApplyLook(state.GetValueOrDefault("look", "stable"), force: true); Ready(); }
+            else Say("Mis à jour.");
+        }
+        catch (Exception ex)
+        {
+            Say("Mise à jour impossible : " + ex.Message);
+            UpdateBtn.IsEnabled = true;
+            PlayBtn.IsEnabled = preset != null;
+        }
     }
 
     void Ready()
@@ -173,7 +223,7 @@ public partial class MainWindow : Window
         Say("Lancement du jeu…");
         try
         {
-            Core.Play(preset, state.GetValueOrDefault("prompts", "auto"), state.GetValueOrDefault("skipintro", "1") == "1", line => Dispatcher.BeginInvoke(() =>
+            Core.Play(preset, state.GetValueOrDefault("prompts", "auto"), state.GetValueOrDefault("skipintro", "1") == "1", state.GetValueOrDefault("borderless", "1") == "1", line => Dispatcher.BeginInvoke(() =>
             {
                 if (world) return;
                 if (Core.WorldReached(line))

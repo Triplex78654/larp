@@ -22,7 +22,8 @@ public sealed record Preset(string Name, bool SeriesS, int Budget, string Resolu
     string ModeFr => Mode switch { "native" => "Natif", "ultra quality" => "Ultra qualité", "quality" => "Qualité", "balanced" => "Équilibré", "performance" => "Performance", "ultra performance" => "Ultra perf.", _ => Mode };
 }
 
-public sealed record Release(string Tag, string Name, string Notes, string Url, string? Sha256);
+/// A fork release: the larp zip for this PC's card, and the launcher published with it (null: none).
+public sealed record Release(string Tag, string Name, string Notes, string Url, string? Sha256, string? LauncherUrl = null, string? LauncherSha256 = null);
 
 public sealed record Session(double AvgFps, bool Crashed, bool ReachedWorld);
 
@@ -110,9 +111,12 @@ public static class Core
     // The resolution may be above the screen's: the game draws at it and scales down, a sharper picture.
     public static Preset Pick(Hardware hw, string look = "stable", string console = "auto")
     {
-        // v1.2.1 holds as a Series X on RDNA2 with 12 GB and more (30 min on an RX 6750 XT, 95 min on an RX 6950 XT)
-        bool s = console switch { "s" => true, "x" => false, _ => hw.VramGb < 12 };
-        int budget = hw.VramGb < 12 ? 2500 : 0; // 0: the game's own
+        // v1.2.1+ holds as a Series X on RDNA2 (95 min on an RX 6950 XT 16 GB); 12 GB holds too but runs out of memory driving
+        // up to 12 GB: Series S with a 2500 MB budget. Driving as a Series X with the game's own budget
+        // went past the card's memory on an RX 6750 XT 12 GB (10.8 of 10.6 GB, 13 hitches a session).
+        bool light = hw.VramGb <= 12;
+        bool s = console switch { "s" => true, "x" => false, _ => light };
+        int budget = light ? 2500 : 0; // 0: the game's own
         if (hw.VramGb > 0 && hw.VramGb < 10) return new("fluide", s, 2000, "1920x1080", "quality", "0.5");
         return look switch
         {
@@ -152,28 +156,38 @@ public static class Core
         using var doc = JsonDocument.Parse(await Http.GetStringAsync($"https://api.github.com/repos/{Repo}/releases/latest"));
         var r = doc.RootElement;
         string want = hw.Nvidia && !hw.Amd ? "windows-FULL.zip" : "windows-amd-FULL.zip";
-        foreach (var a in r.GetProperty("assets").EnumerateArray())
+        static string? Sha(JsonElement a) => a.TryGetProperty("digest", out var d) ? d.GetString()?.Replace("sha256:", "") : null;
+        var assets = r.GetProperty("assets").EnumerateArray().ToList();
+        var exe = assets.FirstOrDefault(a => (a.GetProperty("name").GetString() ?? "").EndsWith(".exe", StringComparison.OrdinalIgnoreCase));
+        foreach (var a in assets)
         {
             var name = a.GetProperty("name").GetString() ?? "";
             if (!name.EndsWith(want)) continue;
-            string? sha = a.TryGetProperty("digest", out var d) ? d.GetString()?.Replace("sha256:", "") : null;
-            return new(r.GetProperty("tag_name").GetString()!, r.GetProperty("name").GetString() ?? "", r.GetProperty("body").GetString() ?? "", a.GetProperty("browser_download_url").GetString()!, sha);
+            return new(r.GetProperty("tag_name").GetString()!, r.GetProperty("name").GetString() ?? "", r.GetProperty("body").GetString() ?? "", a.GetProperty("browser_download_url").GetString()!, Sha(a),
+                exe.ValueKind == JsonValueKind.Object ? exe.GetProperty("browser_download_url").GetString() : null,
+                exe.ValueKind == JsonValueKind.Object ? Sha(exe) : null);
         }
         return null;
     }
 
-    /// Downloads the FULL zip, checks its SHA-256, and lays it over the install, keeping the
-    /// player's own files (options, controls, game folder, cache, saves, logs).
-    public static async Task Install(Release rel, IProgress<double> progress)
+    /// Whether the release carries a launcher other than this one (by SHA-256; a release without
+    /// a launcher, or without its digest, never asks for one).
+    public static bool LauncherOutdated(Release rel)
     {
-        Directory.CreateDirectory(Root);
-        var zip = Path.Combine(Root, "download.zip");
-        using (var resp = await Http.GetAsync(rel.Url, HttpCompletionOption.ResponseHeadersRead))
+        if (rel.LauncherUrl == null || rel.LauncherSha256 == null || Environment.ProcessPath is not string self) return false;
+        using var f = File.OpenRead(self);
+        return !Convert.ToHexString(SHA256.HashData(f)).Equals(rel.LauncherSha256, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// Downloads `url` to `dest`, checking its SHA-256 when the release gives one.
+    static async Task Download(string url, string? sha256, string dest, IProgress<double> progress)
+    {
+        using (var resp = await Http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead))
         {
             resp.EnsureSuccessStatusCode();
             long total = resp.Content.Headers.ContentLength ?? 0, done = 0;
             await using var src = await resp.Content.ReadAsStreamAsync();
-            await using var dst = File.Create(zip);
+            await using var dst = File.Create(dest);
             var buf = new byte[1 << 20];
             for (int n; (n = await src.ReadAsync(buf)) > 0;)
             {
@@ -182,16 +196,47 @@ public static class Core
                 if (total > 0) progress.Report((double)done / total);
             }
         }
-        if (rel.Sha256 != null)
+        if (sha256 != null)
         {
-            await using var f = File.OpenRead(zip);
+            await using var f = File.OpenRead(dest);
             var got = Convert.ToHexString(await SHA256.HashDataAsync(f));
-            if (!got.Equals(rel.Sha256, StringComparison.OrdinalIgnoreCase))
+            if (!got.Equals(sha256, StringComparison.OrdinalIgnoreCase))
             {
-                File.Delete(zip);
+                File.Delete(dest);
                 throw new InvalidDataException("le fichier téléchargé est abîmé (empreinte différente), réessaie");
             }
         }
+    }
+
+    /// Downloads the release's launcher beside this one, then starts a small script that waits for
+    /// this launcher to close, puts the new one in its place and opens it. The caller then quits.
+    public static async Task UpdateLauncher(Release rel, IProgress<double> progress)
+    {
+        var self = Environment.ProcessPath!;
+        var fresh = self + ".new";
+        await Download(rel.LauncherUrl!, rel.LauncherSha256, fresh, progress);
+        var script = Path.Combine(Path.GetTempPath(), "triplex-update.cmd");
+        // move retries while this process still holds the file; the old exe is kept as .old until the next update
+        File.WriteAllText(script, $"""
+            @echo off
+            set n=0
+            :again
+            timeout /t 1 /nobreak >nul
+            move /y "{self}" "{self}.old" >nul 2>&1 || (set /a n+=1 & if %n% lss 30 goto again)
+            move /y "{fresh}" "{self}" >nul 2>&1
+            start "" "{self}"
+            del "%~f0"
+            """);
+        Process.Start(new ProcessStartInfo("cmd.exe", $"/c \"{script}\"") { UseShellExecute = false, CreateNoWindow = true });
+    }
+
+    /// Downloads the FULL zip, checks its SHA-256, and lays it over the install, keeping the
+    /// player's own files (options, controls, game folder, cache, saves, logs).
+    public static async Task Install(Release rel, IProgress<double> progress)
+    {
+        Directory.CreateDirectory(Root);
+        var zip = Path.Combine(Root, "download.zip");
+        await Download(rel.Url, rel.Sha256, zip, progress);
         string[] keep = ["options.ini", "controls.ini", "game-dir.txt"];
         using (var archive = ZipFile.OpenRead(zip))
             foreach (var e in archive.Entries)
@@ -239,7 +284,7 @@ public static class Core
     static readonly Regex Draws = new(@"(\d+) draws/frame");
 
     /// Starts larp as bin\launch.ps1 does and reports what its log says while it runs.
-    public static Process Play(Preset p, string prompts, bool skipIntro, Action<string> line, Action exited)
+    public static Process Play(Preset p, string prompts, bool skipIntro, bool borderless, Action<string> line, Action exited)
     {
         var bin = Path.Combine(LarpDir, "bin");
         var log = LastLog;
@@ -255,6 +300,8 @@ public static class Core
         psi.Environment["LARP_DATA_DIR"] = Path.Combine(LarpDir, "data");
         psi.Environment["LARP_FRAME_RATE"] = p.Fps.ToString();
         if (skipIntro) psi.Environment["LARP_SKIP_INTRO"] = "1"; // the intro movie, straight to the menu
+        // a frameless window over the whole screen: AMD Fluid Motion Frames only works on one
+        psi.Environment["LARP_DISPLAY_MODE"] = borderless ? "borderless" : "windowed";
         psi.Environment["LARP_DLSS_PATH"] = Path.Combine(bin, "dlss");
         psi.Environment["LARP_FSR_PATH"] = Path.Combine(bin, "fsr");
         psi.Environment["LARP_DS_TRIGGERS"] = "1";
@@ -349,6 +396,7 @@ public static class Core
         bool ok = Pick(amd16) is { SeriesS: false, Budget: 0, Resolution: "2560x1440" }
             && Pick(amd16, "stable", "s").SeriesS
             && Pick(amd16 with { VramGb = 11 }) is { SeriesS: true, Budget: 2500 }
+            && Pick(amd16 with { VramGb = 12 }) is { SeriesS: true, Budget: 2500, Resolution: "2560x1440" }
             && Pick(nv16) is { SeriesS: false, Budget: 0 }
             && Pick(amd8) is { Resolution: "1920x1080", Budget: 2000 }
             && Pick(amd16, "belle").Resolution == "3840x2160"
