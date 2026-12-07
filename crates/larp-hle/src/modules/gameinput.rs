@@ -15,7 +15,7 @@ use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::ops::Deref;
 use std::ptr::NonNull;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Condvar, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::thread::ThreadId;
 use std::time::{Duration, Instant};
@@ -75,6 +75,50 @@ pub fn xinput_pad_present() -> bool {
 #[cfg(not(windows))]
 pub fn xinput_pad_present() -> bool {
     false
+}
+
+/// The kind of device the player last pressed something on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LastUsed {
+    Keyboard,
+    Xbox,
+    PlayStation,
+}
+
+/// 0 until the player presses something, then 1 + [`LastUsed`]'s order.
+static LAST_USED: AtomicU8 = AtomicU8::new(0);
+
+/// The device the player last pressed something on, for button prompts that
+/// follow it; `None` before any. The mouse alone does not count.
+pub fn last_used() -> Option<LastUsed> {
+    match LAST_USED.load(Ordering::Relaxed) {
+        1 => Some(LastUsed::Keyboard),
+        2 => Some(LastUsed::Xbox),
+        3 => Some(LastUsed::PlayStation),
+        _ => None,
+    }
+}
+
+/// [`last_used`]'s code for one poll's host pads and held keys, `None` when
+/// nothing is pressed; a pad wins over the keyboard.
+fn used_now(pads: &[Option<PadState>; PADS], keys_held: bool, playstation: impl Fn(usize) -> bool) -> Option<u8> {
+    match pads.iter().position(|pad| pad.is_some_and(|pad| pad.pressed())) {
+        Some(slot) if playstation(slot) => Some(3),
+        Some(_) => Some(2),
+        None => keys_held.then_some(1),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn the_last_device_pressed_on_is_the_one_used() {
+    let pressed = Some(PadState { buttons: A, ..Default::default() });
+    let resting = Some(PadState { left_x: 0.1, ..Default::default() });
+    let ps = |slot| slot == 1;
+    assert_eq!(used_now(&[resting, None, None, None], false, ps), None);
+    assert_eq!(used_now(&[resting, None, None, None], true, ps), Some(1));
+    assert_eq!(used_now(&[pressed, None, None, None], true, ps), Some(2));
+    assert_eq!(used_now(&[None, pressed, None, None], false, ps), Some(3));
 }
 
 /// Installs the DualSense adaptive-trigger, R2 vehicle notch, PS5 rumble curve,
@@ -944,6 +988,9 @@ impl Hub {
             let typed = Instant::now();
             let keys = source.keys();
             stats::poll_host(wait, typed.elapsed());
+            if let Some(used) = used_now(&pads, !keys.is_empty(), host::playstation_slot) {
+                LAST_USED.store(used, Ordering::Relaxed);
+            }
             (pads, keys)
         };
         #[cfg(feature = "diagnostics")]
@@ -1760,6 +1807,11 @@ mod host {
 
     /// Native PlayStation HID pad IDs currently assigned to each slot.
     static PS_SLOT_IDS: [AtomicU64; PADS] = [const { AtomicU64::new(u64::MAX) }; PADS];
+
+    /// Whether a native PlayStation pad fills host slot `slot`.
+    pub(super) fn playstation_slot(slot: usize) -> bool {
+        PS_SLOT_IDS[slot].load(Ordering::Relaxed) != u64::MAX
+    }
 
     fn ps_slot(slot: usize, id: u64) {
         if PS_SLOT_IDS[slot].load(Ordering::Relaxed) != id {
