@@ -18,7 +18,7 @@ public sealed record Hardware(string Gpu, double VramGb, bool Amd, bool Nvidia, 
 /// What the launcher sets: the console larp shows the game, its stream budget, and the picture.
 public sealed record Preset(string Name, bool SeriesS, int Budget, string Resolution, string Mode, string Sharpening)
 {
-    public string Summary => $"{(SeriesS ? "Series S" : "Series X")} · {Resolution.Replace("x", "×")} · FSR {ModeFr} · {Budget} Mo";
+    public string Summary => $"{(SeriesS ? "Series S" : "Series X")} · {Resolution.Replace("x", "×")} · FSR {ModeFr} · {(Budget > 0 ? $"{Budget} Mo" : "mémoire auto")}";
     string ModeFr => Mode switch { "quality" => "Qualité", "balanced" => "Équilibré", "performance" => "Performance", _ => Mode };
 }
 
@@ -120,8 +120,9 @@ public static class Core
 
     static Preset PickFor(Hardware hw, string look, string console)
     {
-        bool s = console switch { "s" => true, "x" => false, _ => hw.Amd || hw.VramGb < 12 };
-        int budget = hw.Amd || hw.VramGb < 12 ? 2500 : 4000;
+        // v1.2.1 holds as a Series X on RDNA2 with 12 GB and more (30 min on an RX 6750 XT, 95 min on an RX 6950 XT)
+        bool s = console switch { "s" => true, "x" => false, _ => hw.VramGb < 12 };
+        int budget = hw.VramGb < 12 ? 2500 : 0; // 0: the game's own
         if (hw.VramGb > 0 && hw.VramGb < 10) return new("fluide", s, 2000, "1920x1080", "quality", "0.5");
         return look switch
         {
@@ -136,7 +137,8 @@ public static class Core
         var opt = Path.Combine(LarpDir, "options.ini");
         var lines = File.Exists(opt) ? File.ReadAllLines(opt).ToList() : ["frame_rate = 60"];
         int i = lines.FindIndex(l => Regex.IsMatch(l, @"^\s*stream_budget\s*="));
-        if (i >= 0) lines[i] = $"stream_budget = {p.Budget}"; else lines.Add($"stream_budget = {p.Budget}");
+        var budget = p.Budget > 0 ? p.Budget.ToString() : "default";
+        if (i >= 0) lines[i] = $"stream_budget = {budget}"; else lines.Add($"stream_budget = {budget}");
         File.WriteAllLines(opt, lines);
 
         var ini = Path.Combine(LarpDir, "data", TitleId, "settings.ini");
@@ -253,7 +255,8 @@ public static class Core
         var log = LastLog;
         var args = new List<string> { Path.Combine(bin, "larp.exe"), "run", Path.Combine(GameDir()!, GameExe), "--execute" };
         if (p.SeriesS) args.AddRange(["--console", "series-s"]);
-        args.AddRange(["--stream-budget", p.Budget.ToString(), "--", "-skipToIIS"]);
+        if (p.Budget > 0) args.AddRange(["--stream-budget", p.Budget.ToString()]);
+        args.AddRange(["--", "-skipToIIS"]);
         // cmd writes larp's output to the log itself: the log stays whole if the launcher is closed mid-game
         var psi = new ProcessStartInfo("cmd.exe") { WorkingDirectory = LarpDir, UseShellExecute = false, CreateNoWindow = true };
         psi.Arguments = "/d /s /c \"" + string.Join(" ", args.Select(Quote)) + " > " + Quote(log) + " 2>&1\"";
@@ -352,8 +355,10 @@ public static class Core
         var amd16 = new Hardware("AMD Radeon RX 6950 XT", 16, true, false, "Ryzen 7 5800X3D", 32);
         var nv16 = new Hardware("NVIDIA GeForce RTX 4080", 16, false, true, "x", 32);
         var amd8 = new Hardware("AMD Radeon RX 6600", 8, true, false, "x", 16);
-        bool ok = Pick(amd16) is { SeriesS: true, Budget: 2500, Resolution: "2560x1440" }
-            && Pick(nv16) is { SeriesS: false, Budget: 4000 }
+        bool ok = Pick(amd16) is { SeriesS: false, Budget: 0, Resolution: "2560x1440" }
+            && Pick(amd16, "stable", "s").SeriesS
+            && Pick(amd16 with { VramGb = 11 }) is { SeriesS: true, Budget: 2500 }
+            && Pick(nv16) is { SeriesS: false, Budget: 0 }
             && Pick(amd8) is { Resolution: "1920x1080", Budget: 2000 }
             && Pick(amd16, "belle").Resolution == "3840x2160"
             && Pick(amd16, "stable", "x").SeriesS == false

@@ -107,8 +107,8 @@
         <RadioButton x:Name="LookBelle" GroupName="look" Content="Belle : 4K, plus lent" Checked="LookChanged"/>
         <RadioButton x:Name="LookFluide" GroupName="look" Content="Fluide : 1080p, le plus rapide" Checked="LookChanged"/>
         <TextBlock Text="Console imitée" FontWeight="SemiBold" Foreground="{StaticResource Sub}" Margin="0,10,0,8"/>
-        <RadioButton x:Name="ConsoleS" GroupName="console" Content="Series S : la plus stable (conseillée)" Checked="ConsoleChanged"/>
-        <RadioButton x:Name="ConsoleX" GroupName="console" Content="Series X : plus de détails, peut planter sur les AMD RX 6000" Checked="ConsoleChanged"/>
+        <RadioButton x:Name="ConsoleS" GroupName="console" Content="Series S : plus léger (conseillé sous 12 Go de mémoire vidéo)" Checked="ConsoleChanged"/>
+        <RadioButton x:Name="ConsoleX" GroupName="console" Content="Series X : plus de détails (conseillé dès 12 Go)" Checked="ConsoleChanged"/>
         <TextBlock Text="Icônes des touches dans le jeu" FontWeight="SemiBold" Foreground="{StaticResource Sub}" Margin="0,10,0,8"/>
         <WrapPanel>
           <RadioButton x:Name="PromptsAuto" GroupName="prompts" Content="Auto" Margin="0,0,14,0" Checked="PromptsChanged"/>
