@@ -5573,12 +5573,6 @@ impl<'a> Lower<'a> {
 
     fn f16_bits(&mut self, f: V, rtz: bool) -> V {
         let c = self.cur;
-        if !rtz && host_uses_native_f16() {
-            self.s.flags |= flags::NATIVE_LOW_PRECISION;
-            let f16t = self.s.m.half();
-            let h = self.s.m.cast(c, Cast::FpTrunc, f, f16t);
-            return self.half_to_i32(h);
-        }
         let x = self.as_int(f);
         let k = |l: &mut Self, v: u32| l.s.m.i32(v);
         let (k13, k16, k31) = (k(self, 13), k(self, 16), k(self, 31));
