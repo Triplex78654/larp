@@ -406,6 +406,7 @@
                 <WrapPanel Margin="0,10,0,0">
                   <Button Style="{StaticResource Ghost}" Content="CHANGER LE DOSSIER" Margin="0,0,8,8" Click="PickGame"/>
                   <Button Style="{StaticResource Ghost}" Content="RÉGLAGES CONSEILLÉS" Margin="0,0,8,8" Click="ResetAdvanced"/>
+                  <Button x:Name="CheckBtn" Style="{StaticResource Ghost}" Content="CHERCHER UNE MISE À JOUR" Margin="0,0,8,8" Click="CheckUpdatesClick" ToolTip="Demande à GitHub la dernière version de CNF et du launcher"/>
                   <Button Style="{StaticResource Ghost}" Content="MES JOURNAUX (ZIP)" Margin="0,0,8,8" Click="PackLogs"/>
                   <Button Style="{StaticResource Ghost}" Content="DOSSIER DES JOURNAUX" Margin="0,0,8,8" Click="OpenLogs"/>
                 </WrapPanel>

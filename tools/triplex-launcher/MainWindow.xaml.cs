@@ -329,6 +329,29 @@ public partial class MainWindow : Window
         PageSettings.Visibility = play ? Visibility.Collapsed : Visibility.Visible;
     }
 
+    async void CheckUpdatesClick(object sender, RoutedEventArgs e)
+    {
+        CheckBtn.IsEnabled = false;
+        var info = Details.Text; // the summary line stays while the status changes
+        Say("Recherche d'une mise à jour sur GitHub…", info);
+        try
+        {
+            var rel = await Core.LatestRelease(hw);
+            if (rel == null) Say("Aucune version trouvée sur le fork.");
+            else if (state.GetValueOrDefault("version") == rel.Tag) { Say($"Tu as déjà la dernière version : {rel.Tag}.", info, 0); Status.Foreground = (Brush)FindResource("Good"); }
+            else
+            {
+                latest = rel;
+                NewsTitle.Text = "Nouvelle version : " + rel.Name;
+                UpdateBtn.Visibility = Visibility.Visible;
+                TabPlay.IsChecked = true;
+                Say($"Mise à jour disponible : {rel.Tag}. Clique sur MISE À JOUR.", info, 0);
+            }
+        }
+        catch (Exception ex) { Say("Recherche impossible : " + ex.Message, info); }
+        finally { CheckBtn.IsEnabled = true; }
+    }
+
     void OpenSettings(object s, RoutedEventArgs e) => TabSettings.IsChecked = true;
 
     /// A gauge: an arc of 270 degrees open at the bottom, `frac` of it drawn over its track.
