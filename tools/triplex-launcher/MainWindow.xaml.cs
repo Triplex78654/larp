@@ -2,7 +2,7 @@ using System.IO;
 using System.Diagnostics;
 using System.Windows;
 using System.Windows.Input;
-using System.Windows.Media.Imaging;
+using System.Windows.Media;
 using Microsoft.Win32;
 
 namespace Triplex;
@@ -60,13 +60,13 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
-        ShowBackground();
         Loaded += async (_, _) => await Prepare();
     }
 
     void Say(string status, string details = "", double? progress = null)
     {
         Status.Text = status;
+        Status.Foreground = (Brush)FindResource("Warn");
         Details.Text = details;
         Bar.IsIndeterminate = progress == null;
         if (progress is double p) Bar.Value = p;
@@ -95,7 +95,7 @@ public partial class MainWindow : Window
                     installed = true;
                 }
                 // a newer fork release (CNF or the launcher) waits for the player's click
-                else if (state.GetValueOrDefault("version") != rel.Tag || Core.LauncherOutdated(rel))
+                else if (state.GetValueOrDefault("version") != rel.Tag) // a launcher built here differs from the release's: only a newer release asks
                 {
                     UpdateBtn.Visibility = Visibility.Visible;
                     NewsTitle.Text = "Nouvelle version : " + rel.Name;
@@ -103,7 +103,7 @@ public partial class MainWindow : Window
             }
             else NewsTitle.Text = "Pas de connexion : version installée gardée";
             if (!installed) { Say("Impossible de télécharger CNF. Vérifie ta connexion internet, puis relance le launcher."); return; }
-            Kicker.Text = $"TRIPLEX EDITION · {state.GetValueOrDefault("version", "")}";
+            Kicker.Text = state.GetValueOrDefault("version", "");
 
             var dir = Core.GameDir();
             if (dir == null)
@@ -161,7 +161,8 @@ public partial class MainWindow : Window
         }
         state["look"] = preset.Name;
         Core.SaveState(state);
-        Details.Text = preset.Summary + " · choisi pour ta carte";
+        Details.Text = (hw.Gpu + " · " + preset.Summary).ToUpperInvariant();
+        ShowGauges();
     }
 
     async Task InstallLarp(Release rel)
@@ -180,7 +181,7 @@ public partial class MainWindow : Window
         try
         {
             if (state.GetValueOrDefault("version") != rel.Tag) await InstallLarp(rel);
-            Kicker.Text = $"TRIPLEX EDITION · {rel.Tag}";
+            Kicker.Text = rel.Tag;
             if (Core.LauncherOutdated(rel))
             {
                 Say("Mise à jour du launcher…", "Il se relance tout seul", 0);
@@ -206,9 +207,11 @@ public partial class MainWindow : Window
         PickGameBtn.Visibility = Visibility.Collapsed;
         PlayBtn.IsEnabled = true;
         Lead.Text = onHdd
-            ? "Ton jeu est sur un disque dur (HDD) : les chargements seront longs et les textures arriveront en retard. Copie le dossier du jeu sur un SSD, puis Réglages › « Changer le dossier du jeu »."
-            : "Ton PC est vérifié, le jeu est trouvé et les réglages sont choisis pour ta carte. Il ne reste qu'à jouer.";
-        Say(state.GetValueOrDefault("compiled") == "1" ? "Prêt à jouer." : "Prêt. Le premier lancement prépare les shaders : 30 à 60 min, une seule fois.", preset.Summary + " · choisi pour ta carte", 0);
+            ? "Ton jeu est sur un disque dur (HDD) : chargements longs et textures en retard. Copie le jeu sur un SSD, puis Réglages › « Changer le dossier »."
+            : "";
+        Say(state.GetValueOrDefault("compiled") == "1" ? "PRÊT À JOUER" : "PRÊT · le premier lancement prépare les shaders (10 à 60 min, une seule fois)", (hw.Gpu + " · " + preset.Summary).ToUpperInvariant(), 0);
+        ShowGauges();
+        Status.Foreground = (Brush)FindResource(state.GetValueOrDefault("compiled") == "1" ? "Good" : "Warn");
         if (state.TryGetValue("last", out var last)) LastText.Text = last;
         PlayBtn.Focus();
     }
@@ -242,6 +245,7 @@ public partial class MainWindow : Window
                     total = Math.Max(total, left);
                     double done = 1 - (double)left / total;
                     Say($"Préparation des shaders : {done:P0}", $"{left} restants · une seule fois, ne ferme pas le jeu", done);
+                    ShowGauges(done);
                 }
             }), () => Dispatcher.BeginInvoke(() => { Ready(); RecordSession(); }));
         }
@@ -261,11 +265,13 @@ public partial class MainWindow : Window
         var when = File.GetLastWriteTime(Core.LastLog);
         File.Copy(Core.LastLog, Path.Combine(Core.LogsDir, $"play-{when:yyyyMMdd-HHmm}.log"), true);
         if (s.ReachedWorld) state["compiled"] = "1";
+        if (s.ReachedWorld && s.AvgFps > 0) state["last_fps"] = s.AvgFps.ToString(System.Globalization.CultureInfo.InvariantCulture);
         state["last"] = s.Crashed ? $"{when:dd/MM HH:mm} · plantage de la carte, envoie tes journaux"
             : s.ReachedWorld ? $"{when:dd/MM HH:mm} · {s.AvgFps:0} fps en moyenne · aucun plantage" : $"{when:dd/MM HH:mm} · arrêtée avant d'entrer en jeu";
         Core.SaveState(state);
         LastText.Text = state["last"];
-        if (s.Crashed) Say("Le jeu a planté. Clique sur Réglages › « Préparer mes journaux » et envoie le fichier à Triplex.");
+        ShowGauges();
+        if (s.Crashed) Say("Le jeu a planté. Clique sur Réglages › « Mes journaux (zip) » et envoie le fichier à Triplex.");
     }
 
     void ConsoleChanged(object sender, RoutedEventArgs e)
@@ -315,32 +321,54 @@ public partial class MainWindow : Window
         if (preset != null) Ready();
     }
 
-    void PickBack(object sender, RoutedEventArgs e)
+    void NavChanged(object sender, RoutedEventArgs e)
     {
-        var d = new OpenFileDialog { Filter = "Images|*.jpg;*.jpeg;*.png;*.bmp;*.webp" };
-        if (d.ShowDialog(this) != true) return;
-        Directory.CreateDirectory(Core.Root);
-        var dest = Path.Combine(Core.Root, "fond" + Path.GetExtension(d.FileName));
-        File.Copy(d.FileName, dest, true);
-        state["background"] = dest;
-        Core.SaveState(state);
-        ShowBackground();
+        if (PagePlay == null) return; // the first tab's Checked fires while the window is being built
+        bool play = sender == TabPlay;
+        PagePlay.Visibility = play ? Visibility.Visible : Visibility.Collapsed;
+        PageSettings.Visibility = play ? Visibility.Collapsed : Visibility.Visible;
     }
 
-    void ShowBackground()
+    void OpenSettings(object s, RoutedEventArgs e) => TabSettings.IsChecked = true;
+
+    /// A gauge: an arc of 270 degrees open at the bottom, `frac` of it drawn over its track.
+    static void Gauge(System.Windows.Shapes.Path back, System.Windows.Shapes.Path fg, double frac)
     {
-        if (!state.TryGetValue("background", out var f) || !File.Exists(f)) return;
-        var img = new BitmapImage();
-        img.BeginInit();
-        img.CacheOption = BitmapCacheOption.OnLoad; // keeps the file free to be replaced
-        img.UriSource = new Uri(f);
-        img.EndInit();
-        CustomBack.Source = img;
-        DrawnBack.Visibility = Visibility.Collapsed;
+        var host = (FrameworkElement)back.Parent;
+        double size = host.Width, r = size / 2 - back.StrokeThickness, c = size / 2;
+        Geometry Arc(double f)
+        {
+            f = Math.Clamp(f, 0, 1);
+            if (f <= 0) return Geometry.Empty;
+            double a0 = 135 * Math.PI / 180, a1 = (135 + 270 * f) * Math.PI / 180;
+            var start = new Point(c + r * Math.Cos(a0), c + r * Math.Sin(a0));
+            var end = new Point(c + r * Math.Cos(a1), c + r * Math.Sin(a1));
+            var fig = new PathFigure { StartPoint = start, IsClosed = false };
+            fig.Segments.Add(new ArcSegment(end, new Size(r, r), 0, 270 * f > 180, SweepDirection.Clockwise, true));
+            return new PathGeometry([fig]);
+        }
+        back.Data = Arc(1);
+        fg.Data = Arc(frac);
     }
 
-    void ShowSettings(object s, RoutedEventArgs e) => SettingsPanel.Visibility = Visibility.Visible;
-    void ShowHome(object s, RoutedEventArgs e) => SettingsPanel.Visibility = Visibility.Collapsed;
+    /// The play page's gauges and display card, from the preset and the last game.
+    void ShowGauges(double? shaders = null)
+    {
+        if (preset == null) return;
+        ShowRes.Text = $"{preset.Resolution.Replace("x", "×")} · {preset.Fps} i/s";
+        ShowUp.Text = (preset.Upscaler == "off" ? "Upscaler du jeu" : "FSR " + UpBox.Items.Cast<System.Windows.Controls.ComboBoxItem>().FirstOrDefault(i => (string)i.Tag == preset.Mode)?.Content?.ToString()?.Replace(" (conseillé)", "")) + (preset.SeriesS ? " · Series S" : " · Series X");
+        GaugeLeftValue.Text = preset.Budget > 0 ? $"{preset.Budget}" : "AUTO";
+        Gauge(GaugeLeftBack, GaugeLeft, preset.Budget > 0 ? preset.Budget / 6236.0 : 1); // 6236 MB: the game's own as a Series X
+        double fps = double.TryParse(state.GetValueOrDefault("last_fps"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var f) ? f
+            : System.Text.RegularExpressions.Regex.Match(state.GetValueOrDefault("last", ""), @"(\d+) fps") is { Success: true } m ? double.Parse(m.Groups[1].Value) : 0; // a "last" line from before last_fps
+        GaugeMidValue.Text = fps > 0 ? $"{fps:0}" : "--";
+        GaugeMidMax.Text = preset.Fps.ToString();
+        Gauge(GaugeMidBack, GaugeMid, fps / preset.Fps);
+        double ready = shaders ?? (state.GetValueOrDefault("compiled") == "1" ? 1 : 0);
+        GaugeRightValue.Text = $"{ready * 100:0} %";
+        Gauge(GaugeRightBack, GaugeRight, ready);
+    }
+
     void OpenHelp(object s, RoutedEventArgs e) => Process.Start(new ProcessStartInfo($"https://github.com/{Core.Repo}/releases/latest") { UseShellExecute = true });
     void OpenLogs(object s, RoutedEventArgs e) { Directory.CreateDirectory(Core.LogsDir); Process.Start(new ProcessStartInfo(Core.LogsDir) { UseShellExecute = true }); }
     void Drag(object s, MouseButtonEventArgs e) { if (e.ChangedButton == MouseButton.Left) DragMove(); }
