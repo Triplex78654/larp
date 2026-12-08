@@ -443,7 +443,10 @@ impl Feed {
         // destination both continue the copy queued before it: kept only if
         // the announced piece's cut then joins it ([`gap_joins`]).
         let mut gap: Option<(usize, Piece)> = None;
-        if let Some(last) = self.queued.last() {
+        // Only where the announced piece can come from an arena: a gap cut first
+        // would take upload memory made for a buffer of its own, and the retry
+        // would make it again without end.
+        if let Some(last) = self.queued.last().filter(|_| len <= crate::staging::ARENA_PIECE_MOST) {
             let last_end = start + last.at as usize + last.len as usize;
             if let Some(gap_len) = gap_fillable(last_end, from, start, end, &self.cards_own) {
                 gap = Some((last_end, self.staging.cut_from(gap_len as u64, made)?));
