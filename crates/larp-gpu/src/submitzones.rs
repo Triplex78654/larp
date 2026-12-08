@@ -12,11 +12,13 @@
 //! began.
 //! A reader of the trace finds the frames by "the title's present".
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
 use larp_tracy::Zone;
 
 /// A place or stage that has a zone.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub(crate) enum Place {
     // `Host::submit`, stage by stage.
     /// Waiting for the submission lock.
@@ -87,7 +89,60 @@ pub(crate) enum Kind {
 thread_local! {
     /// The zone of the stage this thread is in.
     static STAGE: RefCell<Option<Zone>> = const { RefCell::new(None) };
+    /// With `LARP_CARD_TIMES`: the place or stage this thread is in, since when.
+    static TIMED: Cell<Option<(Place, Instant)>> = const { Cell::new(None) };
 }
+
+const PLACES: usize = Place::FrameWait as usize + 1;
+/// With `LARP_CARD_TIMES`, the CPU time in each place or stage, each
+/// nanosecond in the innermost one only, and how often each was left.
+static NANOS: [AtomicU64; PLACES] = [const { AtomicU64::new(0) }; PLACES];
+static LEFT: [AtomicU64; PLACES] = [const { AtomicU64::new(0) }; PLACES];
+
+/// Leaves this thread's timed place, if any: adds its time.
+fn leave_timed() -> Option<Place> {
+    let (place, since) = TIMED.with(|t| t.take())?;
+    NANOS[place as usize].fetch_add(since.elapsed().as_nanos() as u64, Ordering::Relaxed);
+    LEFT[place as usize].fetch_add(1, Ordering::Relaxed);
+    Some(place)
+}
+
+/// Enters `place` for the timing, the place it interrupts left; returns that one.
+fn enter_timed(place: Place) -> Option<Place> {
+    if !crate::cardzones::times() {
+        return None;
+    }
+    let outer = leave_timed();
+    TIMED.with(|t| t.set(Some((place, Instant::now()))));
+    outer
+}
+
+/// With `LARP_CARD_TIMES`, beside the card's report: the submit path's CPU
+/// time by place and stage since the last one, heaviest first.
+pub(crate) fn report(frames: f64) {
+    let mut all: Vec<(f64, f64, Place)> = Vec::new();
+    for (i, place) in ALL.iter().enumerate() {
+        let ns = NANOS[i].swap(0, Ordering::Relaxed);
+        let left = LEFT[i].swap(0, Ordering::Relaxed);
+        if left > 0 {
+            all.push((ns as f64 / 1e6 / frames, left as f64 / frames, *place));
+        }
+    }
+    all.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let parts: Vec<String> = all.iter().map(|(ms, n, p)| format!("{p:?} {ms:.3} ({n:.1})")).collect();
+    tracing::info!(
+        "the submit path's CPU time by place (LARP_CARD_TIMES), per frame over {frames:.0} frames, all threads, as ms (times left a frame): {}",
+        parts.join("; ")
+    );
+}
+
+/// Every place, in their order ([`PLACES`]).
+const ALL: [Place; PLACES] = [
+    Place::Lock, Place::Plan, Place::Blocked, Place::Sweep, Place::Begin, Place::AskOnce, Place::Steps,
+    Place::Preludes, Place::Flush, Place::Snapshots, Place::PiecesSend, Place::TextureSend, Place::SmallSend,
+    Place::CardBefore, Place::Execute, Place::After, Place::Sync, Place::Queue, Place::Join, Place::Most,
+    Place::Land, Place::Release, Place::Present, Place::Signal, Place::Wait, Place::FrameWait,
+];
 
 fn of(place: Place) -> Zone {
     use larp_tracy::location as at;
@@ -129,30 +184,42 @@ fn of(place: Place) -> Zone {
 pub(crate) struct Opened {
     zone: Option<Zone>,
     outer: Option<Zone>,
+    /// Timed (`LARP_CARD_TIMES`), and the timed place it interrupted.
+    timed: bool,
+    outer_timed: Option<Place>,
 }
 
 /// In `place` until the guard goes.
 pub(crate) fn enter(place: Place) -> Opened {
+    let timed = crate::cardzones::times();
+    let outer_timed = enter_timed(place);
     if !larp_tracy::ON {
-        return Opened { zone: None, outer: None };
+        return Opened { zone: None, outer: None, timed, outer_timed };
     }
     let zone = of(place);
     let outer = STAGE.with(|s| s.take());
-    Opened { zone: Some(zone), outer }
+    Opened { zone: Some(zone), outer, timed, outer_timed }
 }
 
 /// `Host::submit` until the guard goes: its first stage is the lock.
 pub(crate) fn submission() -> Opened {
+    let timed = crate::cardzones::times();
+    let outer_timed = enter_timed(Place::Lock);
     if !larp_tracy::ON {
-        return Opened { zone: None, outer: None };
+        return Opened { zone: None, outer: None, timed, outer_timed };
     }
     let zone = larp_tracy::zone!("submission");
     let outer = STAGE.with(|s| s.replace(Some(of(Place::Lock))));
-    Opened { zone: Some(zone), outer }
+    Opened { zone: Some(zone), outer, timed, outer_timed }
 }
 
 impl Drop for Opened {
     fn drop(&mut self) {
+        if self.timed {
+            leave_timed();
+            let outer = self.outer_timed.take().map(|place| (place, Instant::now()));
+            TIMED.with(|t| t.set(outer));
+        }
         if !larp_tracy::ON {
             return;
         }
@@ -167,6 +234,7 @@ impl Drop for Opened {
 
 /// The next stage of a submission (or the next part of a place).
 pub(crate) fn to(place: Place) {
+    enter_timed(place);
     if !larp_tracy::ON {
         return;
     }
@@ -192,4 +260,16 @@ pub(crate) fn within(kind: Kind) -> Zone {
 pub(crate) fn host<R>(f: impl FnOnce() -> R) -> R {
     let _host = within(Kind::Host);
     f()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_place_is_listed_once_in_order() {
+        for (i, place) in ALL.iter().enumerate() {
+            assert_eq!(*place as usize, i, "{place:?}");
+        }
+    }
 }
