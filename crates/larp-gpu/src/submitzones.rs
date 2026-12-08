@@ -108,8 +108,8 @@ fn leave_timed() -> Option<Place> {
 }
 
 /// Enters `place` for the timing, the place it interrupts left; returns that one.
-fn enter_timed(place: Place) -> Option<Place> {
-    if !crate::cardzones::times() {
+fn enter_timed(timed: bool, place: Place) -> Option<Place> {
+    if !timed {
         return None;
     }
     let outer = leave_timed();
@@ -124,7 +124,7 @@ pub(crate) fn report(frames: f64) {
     for (i, place) in ALL.iter().enumerate() {
         let ns = NANOS[i].swap(0, Ordering::Relaxed);
         let left = LEFT[i].swap(0, Ordering::Relaxed);
-        if left > 0 {
+        if ns > 0 || left > 0 {
             all.push((ns as f64 / 1e6 / frames, left as f64 / frames, *place));
         }
     }
@@ -192,7 +192,7 @@ pub(crate) struct Opened {
 /// In `place` until the guard goes.
 pub(crate) fn enter(place: Place) -> Opened {
     let timed = crate::cardzones::times();
-    let outer_timed = enter_timed(place);
+    let outer_timed = enter_timed(timed, place);
     if !larp_tracy::ON {
         return Opened { zone: None, outer: None, timed, outer_timed };
     }
@@ -204,7 +204,7 @@ pub(crate) fn enter(place: Place) -> Opened {
 /// `Host::submit` until the guard goes: its first stage is the lock.
 pub(crate) fn submission() -> Opened {
     let timed = crate::cardzones::times();
-    let outer_timed = enter_timed(Place::Lock);
+    let outer_timed = enter_timed(timed, Place::Lock);
     if !larp_tracy::ON {
         return Opened { zone: None, outer: None, timed, outer_timed };
     }
@@ -234,7 +234,7 @@ impl Drop for Opened {
 
 /// The next stage of a submission (or the next part of a place).
 pub(crate) fn to(place: Place) {
-    enter_timed(place);
+    enter_timed(crate::cardzones::times(), place);
     if !larp_tracy::ON {
         return;
     }
