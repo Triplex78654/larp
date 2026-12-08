@@ -362,6 +362,18 @@ fn can_coalesce_span(
 /// ([`gap_fillable`]).
 const GAP_MOST: usize = 4096;
 
+/// [`GAP_MOST`], or `LARP_HEAPFEED_GAP_KB` KiB for an A/B of how far gaps are filled.
+fn gap_most() -> usize {
+    static MOST: OnceLock<usize> = OnceLock::new();
+    *MOST.get_or_init(|| {
+        let most = std::env::var("LARP_HEAPFEED_GAP_KB").ok().and_then(|v| v.trim().parse::<usize>().ok()).map_or(GAP_MOST, |kb| kb.clamp(1, 1024) * 1024);
+        if most != GAP_MOST {
+            tracing::info!(bytes = most, "fed heap: gaps filled up to LARP_HEAPFEED_GAP_KB");
+        }
+        most
+    })
+}
+
 /// Whether `[from, to)` meets none of `own` (sorted and apart).
 #[inline]
 fn disjoint(from: usize, to: usize, own: &[(usize, usize)]) -> bool {
@@ -396,7 +408,7 @@ fn gap_fillable(last: usize, at: usize, start: usize, end: usize, own: &[(usize,
         return None;
     }
     let gap = at - last;
-    (gap <= GAP_MOST && last >= start && at <= end && disjoint(last, at, own)).then_some(gap)
+    (gap <= gap_most() && last >= start && at <= end && disjoint(last, at, own)).then_some(gap)
 }
 
 /// Whether a gap piece of `gap_len` bytes, cut at `gap_offset` of
