@@ -138,9 +138,16 @@ public static class Core
 
         var ini = Path.Combine(LarpDir, "data", TitleId, "settings.ini");
         Directory.CreateDirectory(Path.GetDirectoryName(ini)!);
-        var set = new (string Key, string Val)[] { ("resolution", p.Resolution), ("upscaler", p.Upscaler), ("upscaler_mode", p.Mode), ("upscaler_sharpening", p.Sharpening) };
         // larp writes the file with every key and its comments at the first start; before that, these lines are all it needs
-        var text = File.Exists(ini) ? File.ReadAllText(ini) : "[picture]\n";
+        File.WriteAllText(ini, PatchSettings(File.Exists(ini) ? File.ReadAllText(ini) : "[picture]\n", p));
+    }
+
+    /// settings.ini text with the preset's picture keys (and, but for "belle", light ray tracing) set.
+    public static string PatchSettings(string text, Preset p)
+    {
+        text = text.Replace("\r\n", "\n"); // CRLF would miss the "[section]\n" inserts
+        if (!text.Contains("[picture]\n")) text += "\n[picture]\n";
+        var set = new (string Key, string Val)[] { ("resolution", p.Resolution), ("upscaler", p.Upscaler), ("upscaler_mode", p.Mode), ("upscaler_sharpening", p.Sharpening) };
         foreach (var (k, v) in set)
         {
             var re = new Regex($@"^{k}\s*=.*$", RegexOptions.Multiline);
@@ -154,7 +161,7 @@ public static class Core
                 if (re.IsMatch(text)) text = re.Replace(text, $"{k} = {v}", 1);
                 else text = text.Contains("[untested]\n") ? text.Replace("[untested]\n", $"[untested]\n{k} = {v}\n") : text + $"\n[untested]\n{k} = {v}\n";
             }
-        File.WriteAllText(ini, text);
+        return text;
     }
 
     // ---------- install / update from the fork's releases ----------
@@ -415,7 +422,10 @@ public static class Core
             && PipelinesLeft("x pipelines (80535 being made) y") == 80535
             && Summarize(["\x1b[32mINFO\x1b[0m 60.0 fps, 98 draws/frame", "the title's render phases are built", "x 30.0 fps, 7000 draws/frame", "x 20.0 fps, 6000 draws/frame"]) is { AvgFps: 25, Crashed: false, ReachedWorld: true }
             && Summarize(["x 60.0 fps, 98 draws/frame", "host GPU failure: removed"]) is { Crashed: true, ReachedWorld: false }
-            && TitleReady("pipelines: every queued one is made, the title gets its input");
+            && TitleReady("pipelines: every queued one is made, the title gets its input")
+            && PatchSettings("[picture]\r\nresolution = x\r\n[untested]\r\nfoo = 1\r\n", Pick(amd16)) is var ps
+            && ps.Contains("upscaler_mode = ") && ps.Split("[untested]").Length == 2 && ps.Contains("rt_local_shadows = low") && !ps.Contains('\r')
+            && PatchSettings("[other]\n", Pick(amd16)).Contains("[picture]\nupscaler_sharpening = ");
         return ok ? 0 : 1;
     }
 }
