@@ -116,7 +116,8 @@ public static class Core
         // went past the card's memory on an RX 6750 XT 12 GB (10.8 of 10.6 GB, 13 hitches a session).
         bool light = hw.VramGb <= 12;
         bool s = console switch { "s" => true, "x" => false, _ => light };
-        int budget = light ? 2500 : 0; // 0: the game's own
+        // 12 GB as a Series S: the game's own budget (2026-12-08, RX 6750 XT: 2500 refused textures; default 0 refusals, 45 min, 8.4 of 10.6 GB).
+        int budget = light && hw.VramGb < 12 ? 2500 : 0; // 0: the game's own
         if (hw.VramGb > 0 && hw.VramGb < 10) return new("fluide", s, 2000, "1920x1080", "quality", "0.5");
         return look switch
         {
@@ -145,6 +146,14 @@ public static class Core
             var re = new Regex($@"^{k}\s*=.*$", RegexOptions.Multiline);
             text = re.IsMatch(text) ? re.Replace(text, $"{k} = {v}", 1) : text.Replace("[picture]\n", $"[picture]\n{k} = {v}\n");
         }
+        // Light ray tracing (2026-12-08, RX 6750 XT 1440p: no visible loss), except for "belle". These keys sit in [untested].
+        if (p.Name != "belle")
+            foreach (var (k, v) in new[] { ("rt_local_shadows", "low"), ("rt_directional_shadows", "low"), ("rt_dynamic_shadows", "off"), ("rt_lod_light_shadows", "off"), ("volumetrics_quality", "low") })
+            {
+                var re = new Regex($@"^{k}\s*=.*$", RegexOptions.Multiline);
+                if (re.IsMatch(text)) text = re.Replace(text, $"{k} = {v}", 1);
+                else text = text.Contains("[untested]\n") ? text.Replace("[untested]\n", $"[untested]\n{k} = {v}\n") : text + $"\n[untested]\n{k} = {v}\n";
+            }
         File.WriteAllText(ini, text);
     }
 
@@ -306,7 +315,8 @@ public static class Core
         psi.Environment["LARP_FSR_PATH"] = Path.Combine(bin, "fsr");
         psi.Environment["LARP_DS_TRIGGERS"] = "1";
         psi.Environment["LARP_PROMPTS"] = prompts is "xbox" or "ps" or "keys" ? prompts : "auto";
-        psi.Environment["LARP_D3D12_DRED"] = "1"; // names the cause if the card is lost
+        psi.Environment["LARP_D3D12_DRED"] = "0"; // off: +1 fps (A/B 2026-12-08); "1" only to name the cause of a lost card
+        psi.Environment["LARP_KEEP_WORLD_LOAD"] = "1"; // A/B 2026-12-08: world entry's worst stall 773 -> 523 ms, +1.5 fps
         Directory.CreateDirectory(LogsDir);
         Directory.CreateDirectory(psi.Environment["LARP_CACHE_DIR"]!);
         File.WriteAllText(log, "");
@@ -396,7 +406,7 @@ public static class Core
         bool ok = Pick(amd16) is { SeriesS: false, Budget: 0, Resolution: "2560x1440" }
             && Pick(amd16, "stable", "s").SeriesS
             && Pick(amd16 with { VramGb = 11 }) is { SeriesS: true, Budget: 2500 }
-            && Pick(amd16 with { VramGb = 12 }) is { SeriesS: true, Budget: 2500, Resolution: "2560x1440" }
+            && Pick(amd16 with { VramGb = 12 }) is { SeriesS: true, Budget: 0, Resolution: "2560x1440" }
             && Pick(nv16) is { SeriesS: false, Budget: 0 }
             && Pick(amd8) is { Resolution: "1920x1080", Budget: 2000 }
             && Pick(amd16, "belle").Resolution == "3840x2160"
