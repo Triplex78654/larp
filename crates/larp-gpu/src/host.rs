@@ -11623,7 +11623,22 @@ impl Host {
                         #[cfg(not(feature = "diagnostics"))]
                         {
                             let _waiting = crate::submitzones::within(crate::submitzones::Kind::Landings);
-                            WaitForSingleObject(self.event, INFINITE);
+                            match WaitSlice::from_win32(WaitForSingleObject(self.event, 5000)) {
+                                WaitSlice::Signaled => {}
+                                WaitSlice::TimedOut => {
+                                    tracing::warn!(submission = this_submission, "host submission: not finished after 5 s");
+                                    wait_long(self.event, "a host submission");
+                                    tracing::warn!(ms = started.elapsed().as_millis(), submission = this_submission, "host submission: finished after all");
+                                }
+                                WaitSlice::Failed(code) => {
+                                    if host_if_initialized().is_some_and(|h| h.device.GetDeviceRemovedReason().is_err()) {
+                                        fail(format_args!("host GPU device removed while a host submission waited for the card"));
+                                    }
+                                    fail(format_args!(
+                                        "WaitForSingleObject failed (status {code:#x}) while a host submission waited for the card"
+                                    ));
+                                }
+                            }
                         }
                         stood(started);
                         working(true);
@@ -14352,25 +14367,26 @@ fn wait_card_bounded(
     CardWaitOutcome::LongWait
 }
 
-#[cfg(feature = "diagnostics")]
 fn wait_long(event: HANDLE, what: &str) {
     loop {
         match wait_card_bounded(
             60,
             |_| WaitSlice::from_win32(unsafe { WaitForSingleObject(event, 1_000) }),
-            || host().is_some_and(|h| unsafe { h.device.GetDeviceRemovedReason() }.is_err()),
+            || host_if_initialized().is_some_and(|h| unsafe { h.device.GetDeviceRemovedReason() }.is_err()),
         ) {
             CardWaitOutcome::Signaled => return,
             CardWaitOutcome::DeviceRemoved => {
                 fail(format_args!("host GPU device removed while {what} waited for the card"));
             }
             CardWaitOutcome::WaitFailed(code) => {
+                #[cfg(feature = "diagnostics")]
                 unfinished_flights();
                 fail(format_args!(
                     "WaitForSingleObject failed (status {code:#x}) while {what} waited for the card"
                 ));
             }
             CardWaitOutcome::LongWait => {
+                #[cfg(feature = "diagnostics")]
                 unfinished_flights();
                 tracing::warn!(what, "card wait: still not ended after another 60 s");
             }
@@ -14404,7 +14420,7 @@ fn wait_card(event: HANDLE, what: &'static str) {
             },
             || {
                 // SAFETY: a plain query.
-                host().is_some_and(|h| unsafe { h.device.GetDeviceRemovedReason() }.is_err())
+                host_if_initialized().is_some_and(|h| unsafe { h.device.GetDeviceRemovedReason() }.is_err())
             },
         );
         match outcome {
