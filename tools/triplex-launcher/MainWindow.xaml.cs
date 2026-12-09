@@ -167,9 +167,10 @@ public partial class MainWindow : Window
 
     async Task InstallLarp(Release rel)
     {
-        Say($"Téléchargement de CNF {rel.Tag}…", "Environ 130 Mo · tes sauvegardes, réglages et shaders sont gardés", 0);
-        await Core.Install(rel, new Progress<double>(p => Say($"Téléchargement de CNF {rel.Tag}… {p:P0}", "Environ 130 Mo · tes sauvegardes, réglages et shaders sont gardés", p)));
+        Say($"Téléchargement de CNF {rel.Tag}…", "Environ 130 Mo · tes sauvegardes et réglages sont gardés", 0);
+        await Core.Install(rel, new Progress<double>(p => Say($"Téléchargement de CNF {rel.Tag}… {p:P0}", "Environ 130 Mo · tes sauvegardes et réglages sont gardés", p)));
         state["version"] = rel.Tag;
+        state["compiled"] = "0"; // a new larp.exe rebuilds the shader cache: say so instead of "PRÊT À JOUER"
         Core.SaveState(state);
     }
 
