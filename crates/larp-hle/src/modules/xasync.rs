@@ -1212,9 +1212,32 @@ pub fn result<T>(block: *mut AsyncBlock, identity: *const c_void, out: *mut T) -
     )
 }
 
+/// Plain data with no uninitialized padding bytes, safe to view as `&[u8]`
+/// for [`bytes`].
+///
+/// # Safety
+/// Every byte within `size_of::<Self>()` must always be initialized for every
+/// valid value of `Self` (no implicit struct/enum padding).
+pub unsafe trait FlatBytes: Copy {}
+
+macro_rules! impl_flat_bytes {
+    ($($t:ty),+ $(,)?) => {
+        $(
+            // SAFETY: primitive integer types have no padding bytes.
+            unsafe impl FlatBytes for $t {}
+        )+
+    };
+}
+impl_flat_bytes!(u8, i8, u16, i16, u32, i32, u64, i64, usize, isize);
+
+// SAFETY: thin raw pointers have no padding bytes.
+unsafe impl<T> FlatBytes for *const T {}
+// SAFETY: thin raw pointers have no padding bytes.
+unsafe impl<T> FlatBytes for *mut T {}
+
 /// The bytes of a value, for [`finished_with`].
-pub fn bytes<T: Copy>(value: T) -> Vec<u8> {
-    // SAFETY: a `Copy` value is plain data; padding bytes are never read.
+pub fn bytes<T: FlatBytes>(value: T) -> Vec<u8> {
+    // SAFETY: `FlatBytes` guarantees every byte in `0..size_of::<T>()` is initialized.
     unsafe { std::slice::from_raw_parts((&raw const value).cast::<u8>(), size_of::<T>()) }.to_vec()
 }
 
