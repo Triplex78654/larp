@@ -547,7 +547,7 @@ struct Bindings {
     flight: FlightBinds,
 }
 
-fn parse_vk(name: &str) -> Option<u8> {
+pub(crate) fn parse_vk(name: &str) -> Option<u8> {
     let s = name.trim().to_ascii_uppercase();
     if s.len() == 1 {
         let b = s.as_bytes()[0];
@@ -633,7 +633,7 @@ fn parse_vk(name: &str) -> Option<u8> {
     }
 }
 
-fn vk_name(vk: u8) -> String {
+pub(crate) fn vk_name(vk: u8) -> String {
     if vk.is_ascii_uppercase() || vk.is_ascii_digit() {
         return (vk as char).to_string();
     }
@@ -2796,7 +2796,7 @@ pub fn handle_window_message(
         wm::WM_SYSKEYDOWN => {
             // On Windows, F10 delivers WM_SYSKEYDOWN rather than WM_KEYDOWN.
             // Release capture when opening the menu and mark it to re-capture on close.
-            if wparam == 0x79 /* VK_F10 */ && owns_capture(target) && !menu_open {
+            if wparam == usize::from(super::menu_vk()) && owns_capture(target) && !menu_open {
                 set_capture(hwnd, false);
                 MENU_CAPTURE.store(MENU_CAP_F10_PENDING, Ordering::Relaxed);
             }
@@ -2807,7 +2807,7 @@ pub fn handle_window_message(
             // F6 toggles cursor capture, F8 cycles vehicle camera auto-center when hooked,
             // and '[' / ']' adjust look sensitivity live.
             let is_repeat = (lparam & (1 << 30)) != 0;
-            if wparam == 0x79 /* VK_F10 */ {
+            if wparam == usize::from(super::menu_vk()) {
                 if owns_capture(target) && !menu_open {
                     set_capture(hwnd, false);
                     MENU_CAPTURE.store(MENU_CAP_F10_PENDING, Ordering::Relaxed);
