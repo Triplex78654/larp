@@ -26,6 +26,13 @@ fn settings_fields_fit_in_the_title_block() {
                 check_field(width_at, 4);
                 check_field(height_at, 4);
             }
+            // Scales object_detail_distance (0x524), grass_lod (0x518) and
+            // small_cull_threshold (0x55c), all f32 fields of the block.
+            Target::DrawScale => {
+                for at in [0x518, 0x524, 0x55c] {
+                    check_field(at, 4);
+                }
+            }
             target => assert!(
                 !target.in_block(),
                 "unhandled block target for {}",
