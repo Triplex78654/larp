@@ -447,6 +447,10 @@ fn env_values(s: &Setting) -> String {
         Target::HdrPaperWhite => format!("{}, or a number of nits from 80 to 500", names()),
         Target::HdrPeakNits => format!("{}, or a number of nits from 200 to 10000", names()),
         Target::Language => format!("auto, system, {}", names()),
+        Target::DrawScale => format!("{}, or a percent or number from 20% to 150%", names()),
+        Target::CrowdDensity | Target::TrafficDensity => {
+            format!("{}, or a percent or number from 0% to 150%", names())
+        }
     }
 }
 
