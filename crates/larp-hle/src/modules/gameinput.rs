@@ -544,6 +544,39 @@ fn record_keys(keys: Vec<KeyState>) -> Vec<KeyState> {
     without_record_keys(keys, taken)
 }
 
+/// Keys the menu or the layer's own hot keys already use, refused as `LARP_MENU_KEY`: the
+/// mouse buttons, F5 - F9, the arrows, Enter, Escape, Tab, Page Up / Down, Q, E, Space, F.
+fn menu_key_taken(vk: u8) -> bool {
+    matches!(vk, 0x01..=0x06 | 0x74..=0x78 | 0x25..=0x28 | 0x0D | 0x1B | 0x09 | 0x21 | 0x22 | 0x51 | 0x45 | 0x20 | 0x46)
+}
+
+/// The key that opens and closes the settings menu: F10, or the key `LARP_MENU_KEY` names
+/// (a `controls.ini` key name, as `F11`, `Insert` or `0x7A`) when F10 is taken by another
+/// program. A key the menu or a hot key already uses is refused: F10 stays.
+pub(crate) fn menu_vk() -> u8 {
+    static VK: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+    *VK.get_or_init(|| {
+        let Ok(name) = std::env::var("LARP_MENU_KEY") else { return 0x79 };
+        if name.trim().is_empty() {
+            return 0x79;
+        }
+        match mouse::parse_vk(&name) {
+            Some(vk) if !menu_key_taken(vk) => {
+                tracing::info!(key = %mouse::vk_name(vk), "settings menu: opened with LARP_MENU_KEY");
+                vk
+            }
+            Some(_) => {
+                tracing::warn!(value = %name, "LARP_MENU_KEY: a key the menu or a hot key already uses; F10 kept");
+                0x79
+            }
+            None => {
+                tracing::warn!(value = %name, "LARP_MENU_KEY: not a key name; F10 kept");
+                0x79
+            }
+        }
+    })
+}
+
 /// Extracts the settings-menu action bitmask, digital gamepad button bitmask
 /// (excluding analog stick/trigger axes), and raw keyboard virtual keys for
 /// a single poll.
@@ -552,8 +585,8 @@ fn menu_poll_state(pads: &[Option<PadState>; PADS], keys: &[KeyState]) -> (u32, 
     // Virtual keys: F10, F7, the arrows, Enter, Escape, Tab, Page Up, Page Down,
     // Q and E (the tabs of the new look), Space and F (back to the default:
     // the row, the tab).
-    const KEYS: [(u8, u32); 15] = [
-        (0x79, menu::TOGGLE),
+    // The menu's own key (F10 unless `LARP_MENU_KEY` names another) is read apart: [`menu_vk`].
+    const KEYS: [(u8, u32); 14] = [
         (0x76, menu::FIRST_PERSON),
         (0x26, menu::UP),
         (0x28, menu::DOWN),
@@ -585,6 +618,9 @@ fn menu_poll_state(pads: &[Option<PadState>; PADS], keys: &[KeyState]) -> (u32, 
         .iter()
         .filter(|(vk, _)| keys.iter().any(|k| k.virtual_key == *vk))
         .fold(0, |all, (_, action)| all | action);
+    if keys.iter().any(|k| k.virtual_key == menu_vk()) {
+        held |= menu::TOGGLE;
+    }
     for pad in pads.iter().flatten() {
         // Controller toggle for the F10 settings menu (Issue #32):
         // View + Menu (Back+Start / Create+Options) or LB + RB + View.
@@ -619,6 +655,20 @@ fn menu_input(pads: &[Option<PadState>; PADS], keys: &[KeyState]) -> bool {
         menu::from_pad(pad_pressed && keys.is_empty());
     }
     menu::input_with_state(held, pad_buttons, &raw_vks)
+}
+
+#[cfg(test)]
+#[test]
+fn a_menu_key_the_menu_or_a_hot_key_uses_is_refused() {
+    // F5 - F9, Space, the arrows, Escape, Q and the mouse buttons are taken.
+    for vk in [0x74, 0x78, 0x20, 0x26, 0x1B, 0x51, 0x01, 0x05] {
+        assert!(menu_key_taken(vk), "{vk:#x}");
+    }
+    // F10 - F12, Insert, Home and End are free.
+    for name in ["F10", "F11", "F12", "Insert", "Home", "End"] {
+        let vk = mouse::parse_vk(name).unwrap();
+        assert!(!menu_key_taken(vk), "{name}");
+    }
 }
 
 #[cfg(test)]
