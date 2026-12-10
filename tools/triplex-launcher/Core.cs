@@ -25,7 +25,7 @@ public sealed record Preset(string Name, bool SeriesS, int Budget, string Resolu
 /// A fork release: the larp zip for this PC's card, and the launcher published with it (null: none).
 public sealed record Release(string Tag, string Name, string Notes, string Url, string? Sha256, string? LauncherUrl = null, string? LauncherSha256 = null);
 
-public sealed record Session(double AvgFps, bool Crashed, bool ReachedWorld);
+public sealed record Session(double AvgFps, bool Crashed, bool ReachedWorld, string Why = "");
 
 public static class Core
 {
@@ -300,7 +300,7 @@ public static class Core
     static readonly Regex Draws = new(@"(\d+) draws/frame");
 
     /// Starts larp as bin\launch.ps1 does and reports what its log says while it runs.
-    public static Process Play(Preset p, string prompts, bool skipIntro, bool borderless, Action<string> line, Action exited)
+    public static Process Play(Preset p, string prompts, bool skipIntro, bool borderless, Action<string> line, Action<int> exited)
     {
         var bin = Path.Combine(LarpDir, "bin");
         var log = LastLog;
@@ -346,7 +346,7 @@ public static class Core
                 if (ended) { if (part.Length > 0) line(part); break; }
                 await Task.Delay(1000);
             }
-            exited();
+            exited(proc.ExitCode);
         });
         return proc;
     }
@@ -372,17 +372,61 @@ public static class Core
         var zip = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), $"cnf-journaux-{DateTime.Now:yyyyMMdd-HHmm}.zip");
         var files = Directory.Exists(LogsDir) ? Directory.GetFiles(LogsDir, "play*.log").OrderByDescending(File.GetLastWriteTime).Take(5).ToList() : [];
         files.AddRange(new[] { StateFile, Path.Combine(LarpDir, "options.ini"), Path.Combine(LarpDir, "data", TitleId, "settings.ini") }.Where(File.Exists));
+        WriteZip(zip, files);
+        return zip;
+    }
+
+    /// Each file in the zip under its own name, the Windows user name taken out, the send link
+    /// left out of launcher.ini, and only the last `maxChars` of a long file.
+    static void WriteZip(string zip, IEnumerable<string> files, int maxChars = int.MaxValue)
+    {
         var user = Environment.UserName;
         using var archive = ZipFile.Open(zip, ZipArchiveMode.Create);
         foreach (var f in files)
         {
-            var text = string.Join("\n", ReadLog(f));
+            var text = string.Join("\n", ReadLog(f).Where(l => !l.TrimStart().StartsWith("crash_webhook")));
+            if (text.Length > maxChars) text = "[début coupé]\n" + text[^maxChars..];
             if (user.Length > 2) text = Regex.Replace(text, Regex.Escape(user), "<utilisateur>", RegexOptions.IgnoreCase);
             using var w = new StreamWriter(archive.CreateEntry(Path.GetFileName(f)).Open());
             w.Write(text);
         }
+    }
+
+    // ---------- crash reports to Triplex (a Discord webhook he gives) ----------
+    /// A Discord webhook link: https, Discord's own host, /api/webhooks/<id>/<token>.
+    public static bool ValidWebhook(string url) =>
+        Uri.TryCreate(url.Trim(), UriKind.Absolute, out var u) && u.Scheme == "https"
+        && u.Host is "discord.com" or "discordapp.com" or "ptb.discord.com" or "canary.discord.com"
+        && Regex.IsMatch(u.AbsolutePath, @"^/api/webhooks/\d+/[\w-]+/?$");
+
+    /// The crash report: the last log (its last 6 million characters at most: Discord takes 10 MB),
+    /// the title's crashes.log and the settings, zipped in the temp folder.
+    public static string CrashZip()
+    {
+        var zip = Path.Combine(Path.GetTempPath(), $"cnf-plantage-{DateTime.Now:yyyyMMdd-HHmmss}.zip");
+        var files = new[] { LastLog, Path.Combine(LarpDir, "data", TitleId, "crashes.log"), StateFile,
+            Path.Combine(LarpDir, "options.ini"), Path.Combine(LarpDir, "data", TitleId, "settings.ini"), Path.Combine(LarpDir, "BUILD.txt") }.Where(File.Exists);
+        WriteZip(zip, files, 6_000_000);
         return zip;
     }
+
+    /// Posts `text` and the zip to the webhook; throws with Discord's answer when it refuses.
+    public static async Task SendReport(string webhook, string zip, string text)
+    {
+        using var form = new MultipartFormDataContent();
+        // no @everyone or other mention from a report's text
+        var payload = JsonSerializer.Serialize(new { content = text.Length > 1900 ? text[..1900] : text, allowed_mentions = new { parse = Array.Empty<string>() } });
+        form.Add(new StringContent(payload, System.Text.Encoding.UTF8, "application/json"), "payload_json");
+        var file = new ByteArrayContent(await File.ReadAllBytesAsync(zip));
+        file.Headers.ContentType = new("application/zip");
+        form.Add(file, "files[0]", Path.GetFileName(zip));
+        using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+        using var r = await Http.PostAsync(webhook.Trim(), form, cts.Token);
+        if (!r.IsSuccessStatusCode) throw new HttpRequestException($"Discord a refusé l'envoi ({(int)r.StatusCode})");
+    }
+
+    /// The version line of BUILD.txt, or "".
+    public static string Build() => File.Exists(Path.Combine(LarpDir, "BUILD.txt")) ? File.ReadLines(Path.Combine(LarpDir, "BUILD.txt")).FirstOrDefault()?.Trim() ?? "" : "";
 
     public static int? PipelinesLeft(string l) => Making.Match(l) is { Success: true } m ? int.Parse(m.Groups[1].Value) : null;
     /// The title has every pipeline it waited for: its screen now waits for Enter.
@@ -390,18 +434,33 @@ public static class Core
     /// Thousands of draws a frame: the city, not a menu or a loading screen.
     public static bool WorldReached(string l) => Draws.Match(l) is { Success: true } m && int.Parse(m.Groups[1].Value) >= 1000;
 
-    public static Session Summarize(IEnumerable<string> lines)
+    // The signs of a crash in larp's log, as upstream's tools/measure/analyze.py reads them.
+    static readonly string[] CrashMarkers = ["host gpu failure", "fatal exception", "unhandled exception", "panicked",
+        "device removed", "dxgi_error_device_removed", "0x887a0005", "0x887a0006"];
+    /// Access violation, stack buffer overrun, breakpoint, heap corruption, device removed / hung.
+    static readonly HashSet<long> CrashExitCodes = [-1073741819, -1073740791, -2147483645, -1073740940, -2005270523, -2005270524];
+    static readonly Regex TitleExit = new(@"title exited with(?: code)?\s+(-?\d+)");
+
+    /// Whether an exit code (larp's own, or the title's in the log) is a crash's.
+    public static bool CrashCode(long code) => CrashExitCodes.Contains(code) || CrashExitCodes.Contains(unchecked((int)(uint)code));
+
+    public static Session Summarize(IEnumerable<string> lines, int exitCode = 0)
     {
         bool world = false, crash = false; double sum = 0; int n = 0;
+        string why = CrashCode(exitCode) ? $"code de sortie {exitCode}" : "";
         foreach (var raw in lines)
         {
             var l = Regex.Replace(raw, @"\x1b\[[0-9;]*m", "");
+            var low = l.ToLowerInvariant();
+            if (why == "" && CrashMarkers.FirstOrDefault(low.Contains) is string marker) why = marker;
+            if (why == "" && TitleExit.Match(low) is { Success: true } te && long.TryParse(te.Groups[1].Value, out var code) && CrashCode(code)) why = $"code de sortie du jeu {code}";
             if (l.Contains("host GPU failure")) crash = true;
             if (!WorldReached(l)) continue;
             world = true;
             if (Fps.Match(l) is { Success: true } m && double.TryParse(m.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture, out var f)) { sum += f; n++; }
         }
-        return new(n > 0 ? Math.Round(sum / n, 1) : 0, crash, world);
+        crash |= why != "";
+        return new(n > 0 ? Math.Round(sum / n, 1) : 0, crash, world, why);
     }
 
     /// Run with --selftest: exit code 0 when the rules above hold.
@@ -423,6 +482,12 @@ public static class Core
             && Summarize(["\x1b[32mINFO\x1b[0m 60.0 fps, 98 draws/frame", "the title's render phases are built", "x 30.0 fps, 7000 draws/frame", "x 20.0 fps, 6000 draws/frame"]) is { AvgFps: 25, Crashed: false, ReachedWorld: true }
             && Summarize(["x 60.0 fps, 98 draws/frame", "host GPU failure: removed"]) is { Crashed: true, ReachedWorld: false }
             && TitleReady("pipelines: every queued one is made, the title gets its input")
+            && Summarize(["x 30.0 fps, 7000 draws/frame", "ERROR larp: title main thread panicked at x"]) is { Crashed: true, Why: "panicked" }
+            && Summarize(["x 30.0 fps, 7000 draws/frame", "INFO title exited with code -1073741819"]) is { Crashed: true }
+            && Summarize(["x 30.0 fps, 7000 draws/frame", "INFO title exited with code 0"]) is { Crashed: false, Why: "" }
+            && Summarize(["x 30.0 fps, 7000 draws/frame"], unchecked((int)0xC0000005)) is { Crashed: true }
+            && ValidWebhook("https://discord.com/api/webhooks/123456/abc-DEF_9") && !ValidWebhook("http://discord.com/api/webhooks/1/a")
+            && !ValidWebhook("https://evil.com/api/webhooks/1/a") && !ValidWebhook("https://discord.com.evil.com/api/webhooks/1/a") && !ValidWebhook("pas un lien")
             && PatchSettings("[picture]\r\nresolution = x\r\n[untested]\r\nfoo = 1\r\n", Pick(amd16)) is var ps
             && ps.Contains("upscaler_mode = ") && ps.Split("[untested]").Length == 2 && ps.Contains("rt_local_shadows = low") && !ps.Contains('\r')
             && PatchSettings("[other]\n", Pick(amd16)).Contains("[picture]\nupscaler_sharpening = ");

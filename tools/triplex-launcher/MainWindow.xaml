@@ -412,6 +412,21 @@
                 </WrapPanel>
               </StackPanel>
             </Border>
+            <Border Style="{StaticResource Card}">
+              <StackPanel>
+                <TextBlock Text="RAPPORTS DE PLANTAGE" Style="{StaticResource Head}" Margin="0,0,0,6"/>
+                <TextBlock Foreground="{StaticResource Muted}" FontSize="12.5" TextWrapping="Wrap" Text="Si le jeu plante, le launcher envoie tes journaux à Triplex sur son Discord. Le rapport contient les journaux du jeu, tes réglages et le nom de ta carte et de ton processeur, sans ton nom d'utilisateur Windows. Sans lien, rien n'est envoyé."/>
+                <TextBlock Text="Lien d'envoi donné par Triplex" Style="{StaticResource Label}" Margin="0,10,0,0"/>
+                <TextBox x:Name="WebhookBox" Margin="0,4,0,8" Padding="6,4" Background="#1E1828" Foreground="{StaticResource Fg}" BorderBrush="#3A2C48" CaretBrush="{StaticResource Fg}"/>
+                <TextBlock Text="Ton pseudo (pour que Triplex sache qui a planté)" Style="{StaticResource Label}"/>
+                <TextBox x:Name="PseudoBox" Width="220" HorizontalAlignment="Left" Margin="0,4,0,8" Padding="6,4" MaxLength="32" Background="#1E1828" Foreground="{StaticResource Fg}" BorderBrush="#3A2C48" CaretBrush="{StaticResource Fg}"/>
+                <CheckBox x:Name="AutoSend" Content="Envoyer sans me demander"/>
+                <WrapPanel Margin="0,10,0,0">
+                  <Button Style="{StaticResource Ghost}" Content="ENREGISTRER" Margin="0,0,8,8" Click="SaveReports"/>
+                  <Button x:Name="TestSendBtn" Style="{StaticResource Ghost}" Content="TESTER L'ENVOI" Margin="0,0,8,8" Click="TestReport"/>
+                </WrapPanel>
+              </StackPanel>
+            </Border>
           </StackPanel>
         </Grid>
       </ScrollViewer>

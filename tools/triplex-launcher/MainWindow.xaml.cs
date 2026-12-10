@@ -78,6 +78,9 @@ public partial class MainWindow : Window
         {
             hw = Core.DetectHardware();
             HwText.Text = hw.Short;
+            WebhookBox.Text = state.GetValueOrDefault("crash_webhook", "");
+            PseudoBox.Text = state.GetValueOrDefault("pseudo", "");
+            AutoSend.IsChecked = state.GetValueOrDefault("crash_send") == "always";
 
             Say("Recherche de la dernière version de CNF…");
             Release? rel = null;
@@ -248,7 +251,7 @@ public partial class MainWindow : Window
                     Say($"Préparation des shaders : {done:P0}", $"{left} restants · une seule fois, ne ferme pas le jeu", done);
                     ShowGauges(done);
                 }
-            }), () => Dispatcher.BeginInvoke(() => { Ready(); RecordSession(); }));
+            }), code => Dispatcher.BeginInvoke(() => { Ready(); RecordSession(code); }));
         }
         catch (Exception ex)
         {
@@ -258,21 +261,81 @@ public partial class MainWindow : Window
     }
 
     /// Reads the last log, keeps a dated copy of it and shows its summary.
-    void RecordSession()
+    void RecordSession(int exitCode = 0)
     {
         state.Remove("pending");
         if (!File.Exists(Core.LastLog)) { Core.SaveState(state); return; }
-        var s = Core.Summarize(Core.ReadLog(Core.LastLog).ToList());
+        var s = Core.Summarize(Core.ReadLog(Core.LastLog).ToList(), exitCode);
         var when = File.GetLastWriteTime(Core.LastLog);
         File.Copy(Core.LastLog, Path.Combine(Core.LogsDir, $"play-{when:yyyyMMdd-HHmm}.log"), true);
         if (s.ReachedWorld) state["compiled"] = "1";
         if (s.ReachedWorld && s.AvgFps > 0) state["last_fps"] = s.AvgFps.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        state["last"] = s.Crashed ? $"{when:dd/MM HH:mm} · plantage de la carte, envoie tes journaux"
+        state["last"] = s.Crashed ? $"{when:dd/MM HH:mm} · plantage ({s.Why})"
             : s.ReachedWorld ? $"{when:dd/MM HH:mm} · {s.AvgFps:0} fps en moyenne · aucun plantage" : $"{when:dd/MM HH:mm} · arrêtée avant d'entrer en jeu";
         Core.SaveState(state);
         LastText.Text = state["last"];
         ShowGauges();
-        if (s.Crashed) Say("Le jeu a planté. Clique sur Réglages › « Mes journaux (zip) » et envoie le fichier à Triplex.");
+        if (s.Crashed) _ = OfferReport(s);
+    }
+
+    /// After a crash: sends the report if a link is set (asking first unless "sans me demander").
+    async Task OfferReport(Session s)
+    {
+        var hook = state.GetValueOrDefault("crash_webhook", "");
+        if (!Core.ValidWebhook(hook))
+        {
+            Say("Le jeu a planté. Clique sur Réglages › « Mes journaux (zip) » et envoie le fichier à Triplex.");
+            return;
+        }
+        if (state.GetValueOrDefault("crash_send") != "always"
+            && MessageBox.Show(this, "Le jeu a planté (" + s.Why + ").\n\nEnvoyer le rapport à Triplex ?\nIl contient les journaux du jeu, tes réglages, ta carte et ton processeur.",
+                "Rapport de plantage", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
+        {
+            Say("Le jeu a planté. Rapport non envoyé.");
+            return;
+        }
+        await Send($"💥 **Plantage** chez **{Pseudo()}** · {s.Why} · {hw?.Short} · {Core.Build()}", "Rapport de plantage envoyé à Triplex.");
+    }
+
+    string Pseudo() => state.GetValueOrDefault("pseudo") is { Length: > 0 } p ? p : "un joueur";
+
+    async Task Send(string text, string done)
+    {
+        string? zip = null;
+        try
+        {
+            Say("Envoi du rapport à Triplex…");
+            zip = await Task.Run(Core.CrashZip);
+            await Core.SendReport(state["crash_webhook"], zip, text);
+            Say(done);
+        }
+        catch (Exception ex) { Say("Rapport non envoyé : " + ex.Message + ". Utilise « Mes journaux (zip) » à la place."); }
+        finally { if (zip != null) try { File.Delete(zip); } catch { } }
+    }
+
+    bool StoreReports()
+    {
+        var hook = WebhookBox.Text.Trim();
+        if (hook.Length > 0 && !Core.ValidWebhook(hook)) { Say("Ce lien n'est pas un lien d'envoi Discord. Recopie celui que Triplex t'a donné."); return false; }
+        if (hook.Length > 0) state["crash_webhook"] = hook; else state.Remove("crash_webhook");
+        state["pseudo"] = PseudoBox.Text.Trim();
+        state["crash_send"] = AutoSend.IsChecked == true ? "always" : "ask";
+        Core.SaveState(state);
+        return true;
+    }
+
+    void SaveReports(object sender, RoutedEventArgs e)
+    {
+        if (StoreReports()) Say(state.ContainsKey("crash_webhook") ? "Rapports de plantage activés." : "Rapports de plantage désactivés : rien ne sera envoyé.");
+    }
+
+    async void TestReport(object sender, RoutedEventArgs e)
+    {
+        if (!StoreReports()) return;
+        if (!state.ContainsKey("crash_webhook")) { Say("Colle d'abord le lien d'envoi donné par Triplex."); return; }
+        TestSendBtn.IsEnabled = false;
+        await Send($"🧪 Test d'envoi de **{Pseudo()}** · {hw?.Short} · {Core.Build()}", "Test envoyé : Triplex doit voir le message sur son Discord.");
+        TestSendBtn.IsEnabled = true;
     }
 
     void ConsoleChanged(object sender, RoutedEventArgs e)
