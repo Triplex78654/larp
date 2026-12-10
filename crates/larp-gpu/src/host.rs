@@ -1907,12 +1907,13 @@ pub(crate) fn removal_context() -> String {
         _ => "copying back what a submission wrote",
     };
     let mut text = format!(
-        "the submitting thread was {phase}{card}, of {} lists, for {:.1} ms; {}; objects let go at once {} and after a running submission {}; submissions started {} finished {}",
+        "the submitting thread was {phase}{card}, of {} lists, for {:.1} ms; {}; retirement requests since startup {} immediate and {} deferred; retirement entries queued for numbered submissions now {}; submissions started {} finished {}",
         SUBMITTING[1].load(Ordering::Relaxed),
         ms(SUBMITTING[2].load(Ordering::Relaxed)),
         crate::pipeline::removal_note(),
         RETIREMENTS[0].load(Ordering::Relaxed),
         RETIREMENTS[1].load(Ordering::Relaxed),
+        RETIRED_QUEUED.load(Ordering::Relaxed),
         STARTED.load(Ordering::Relaxed),
         FINISHED.load(Ordering::Relaxed),
     );
@@ -16247,10 +16248,12 @@ mod execute_own_retirement_tests {
         retire_release(64, FlagOnDrop(retired_release.clone()));
         assert!(!retired.load(Ordering::SeqCst));
         assert!(!retired_release.load(Ordering::SeqCst));
+        assert!(removal_context().contains("retirement entries queued for numbered submissions now 0;"));
 
         // Advancing `STARTED` to 11 drains pending items and stamps them 11.
         assert_eq!(guard.advance_started(), 11);
         assert_eq!(SUBMIT_WINDOW.lock().unwrap().active.len(), 0);
+        assert!(removal_context().contains("retirement entries queued for numbered submissions now 2;"));
 
         // `bury(10)` must keep items stamped for submission 11; `bury(11)` drops them.
         bury(10);
@@ -16261,6 +16264,7 @@ mod execute_own_retirement_tests {
         bury(11);
         assert!(retired.load(Ordering::SeqCst));
         assert!(wait_for_flag(&retired_release));
+        assert!(removal_context().contains("retirement entries queued for numbered submissions now 0;"));
 
         // Unwind inside guarded scope releases pending items without stranding when idle.
         let unwound = Arc::new(AtomicBool::new(false));
