@@ -353,6 +353,15 @@
                 <TextBlock Text="DÉMARRAGE" Style="{StaticResource Head}" Margin="0,0,0,6"/>
                 <CheckBox x:Name="SkipIntro" Content="Passer la cinématique d'intro" Checked="SkipIntroChanged" Unchecked="SkipIntroChanged"/>
                 <CheckBox x:Name="Borderless" Content="Plein écran sans bordure (pour AMD Fluid Motion Frames)" Checked="BorderlessChanged" Unchecked="BorderlessChanged"/>
+                <TextBlock Text="Touche du menu en jeu (réglages, touches, graphismes)" Style="{StaticResource Label}" Margin="0,10,0,0"/>
+                <ComboBox x:Name="MenuKeyBox" HorizontalAlignment="Left" Margin="0,4,0,0" SelectionChanged="MenuKeyChanged" ToolTip="Si un autre programme utilise déjà F10, choisis une autre touche">
+                  <ComboBoxItem Tag="F10" Content="F10 (celle du jeu)"/>
+                  <ComboBoxItem Tag="F11" Content="F11"/>
+                  <ComboBoxItem Tag="F12" Content="F12"/>
+                  <ComboBoxItem Tag="INSERT" Content="Inser"/>
+                  <ComboBoxItem Tag="HOME" Content="Origine (↖)"/>
+                  <ComboBoxItem Tag="END" Content="Fin"/>
+                </ComboBox>
               </StackPanel>
             </Border>
           </StackPanel>

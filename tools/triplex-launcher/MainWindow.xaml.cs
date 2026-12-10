@@ -36,6 +36,17 @@ public partial class MainWindow : Window
         ApplyLook(state.GetValueOrDefault("look", "stable"), force: false);
     }
 
+    void MenuKeyChanged(object sender, RoutedEventArgs e)
+    {
+        if (loading || syncing) return;
+        if (MenuKeyBox.SelectedItem is System.Windows.Controls.ComboBoxItem { Tag: string key })
+        {
+            state["menu_key"] = key;
+            Core.SaveState(state);
+            Say($"Menu en jeu : touche {key.Replace("INSERT", "Inser").Replace("HOME", "Origine").Replace("END", "Fin")} au prochain lancement.");
+        }
+    }
+
     void SkipIntroChanged(object sender, RoutedEventArgs e)
     {
         if (loading || syncing) return;
@@ -150,6 +161,7 @@ public partial class MainWindow : Window
         (state.GetValueOrDefault("prompts") switch { "xbox" => PromptsXbox, "ps" => PromptsPs, "keys" => PromptsKeys, _ => PromptsAuto }).IsChecked = true;
         SkipIntro.IsChecked = state.GetValueOrDefault("skipintro", "1") == "1";
         Borderless.IsChecked = state.GetValueOrDefault("borderless", "1") == "1";
+        Select(MenuKeyBox, state.GetValueOrDefault("menu_key", "F10"));
         Select(ResBox, preset.Resolution);
         Select(UpBox, preset.Upscaler == "off" ? "off" : preset.Mode);
         Select(FpsBox, preset.Fps.ToString());
@@ -230,7 +242,7 @@ public partial class MainWindow : Window
         Say("Lancement du jeu…");
         try
         {
-            Core.Play(preset, state.GetValueOrDefault("prompts", "auto"), state.GetValueOrDefault("skipintro", "1") == "1", state.GetValueOrDefault("borderless", "1") == "1", line => Dispatcher.BeginInvoke(() =>
+            Core.Play(preset, state.GetValueOrDefault("menu_key", "F10"), state.GetValueOrDefault("prompts", "auto"), state.GetValueOrDefault("skipintro", "1") == "1", state.GetValueOrDefault("borderless", "1") == "1", line => Dispatcher.BeginInvoke(() =>
             {
                 if (world) return;
                 if (Core.WorldReached(line))
@@ -358,7 +370,7 @@ public partial class MainWindow : Window
         {
             var zip = Core.PackLogs();
             Process.Start("explorer.exe", $"/select,\"{zip}\"");
-            Say("Journaux prêts sur ton Bureau : " + Path.GetFileName(zip) + ". Envoie ce fichier à Triplex.");
+            Say("Journaux prêts dans le dossier des journaux : " + Path.GetFileName(zip) + ". Envoie ce fichier à Triplex.");
         }
         catch (Exception ex) { Say("Journaux non préparés : " + ex.Message); }
     }

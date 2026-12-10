@@ -300,7 +300,7 @@ public static class Core
     static readonly Regex Draws = new(@"(\d+) draws/frame");
 
     /// Starts larp as bin\launch.ps1 does and reports what its log says while it runs.
-    public static Process Play(Preset p, string prompts, bool skipIntro, bool borderless, Action<string> line, Action<int> exited)
+    public static Process Play(Preset p, string menuKey, string prompts, bool skipIntro, bool borderless, Action<string> line, Action<int> exited)
     {
         var bin = Path.Combine(LarpDir, "bin");
         var log = LastLog;
@@ -321,6 +321,8 @@ public static class Core
         psi.Environment["LARP_DLSS_PATH"] = Path.Combine(bin, "dlss");
         psi.Environment["LARP_FSR_PATH"] = Path.Combine(bin, "fsr");
         psi.Environment["LARP_DS_TRIGGERS"] = "1";
+        // the in-game menu's key when another program takes F10 (larp keeps F10 for a key it refuses)
+        if (menuKey is "F11" or "F12" or "INSERT" or "HOME" or "END") psi.Environment["LARP_MENU_KEY"] = menuKey;
         psi.Environment["LARP_PROMPTS"] = prompts is "xbox" or "ps" or "keys" ? prompts : "auto";
         psi.Environment["LARP_D3D12_DRED"] = "0"; // off: +1 fps (A/B 2026-12-08); "1" only to name the cause of a lost card
         psi.Environment["LARP_KEEP_WORLD_LOAD"] = "1"; // A/B 2026-12-08: world entry's worst stall 773 -> 523 ms, +1.5 fps
@@ -365,11 +367,12 @@ public static class Core
         while (rd.ReadLine() is string l) yield return l;
     }
 
-    /// A zip on the Desktop with what Triplex needs to read a session: the last logs and the
+    /// A zip in the logs folder (not the Desktop) with what Triplex needs to read a session: the last logs and the
     /// settings, with the Windows user name taken out of every path.
     public static string PackLogs()
     {
-        var zip = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), $"cnf-journaux-{DateTime.Now:yyyyMMdd-HHmm}.zip");
+        Directory.CreateDirectory(LogsDir);
+        var zip = Path.Combine(LogsDir, $"cnf-journaux-{DateTime.Now:yyyyMMdd-HHmmss}.zip");
         var files = Directory.Exists(LogsDir) ? Directory.GetFiles(LogsDir, "play*.log").OrderByDescending(File.GetLastWriteTime).Take(5).ToList() : [];
         files.AddRange(new[] { StateFile, Path.Combine(LarpDir, "options.ini"), Path.Combine(LarpDir, "data", TitleId, "settings.ini") }.Where(File.Exists));
         WriteZip(zip, files);
