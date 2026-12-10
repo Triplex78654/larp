@@ -402,6 +402,21 @@ public static class Core
         && u.Host is "discord.com" or "discordapp.com" or "ptb.discord.com" or "canary.discord.com"
         && Regex.IsMatch(u.AbsolutePath, @"^/api/webhooks/\d+/[\w-]+/?$");
 
+    /// Triplex's own link, built into his releases (webhook.txt, never in the sources): null in a build without it.
+    public static readonly string? BuiltInWebhook = ReadBuiltInWebhook();
+
+    static string? ReadBuiltInWebhook()
+    {
+        using var s = typeof(Core).Assembly.GetManifestResourceStream("webhook.txt");
+        if (s == null) return null;
+        var url = new StreamReader(s).ReadToEnd().Trim();
+        return ValidWebhook(url) ? url : null;
+    }
+
+    /// The link reports go to: the player's own, else the one built in.
+    public static string? Webhook(Dictionary<string, string> state) =>
+        state.GetValueOrDefault("crash_webhook") is string own && ValidWebhook(own) ? own : BuiltInWebhook;
+
     /// The crash report: the last log (its last 6 million characters at most: Discord takes 10 MB),
     /// the title's crashes.log and the settings, zipped in the temp folder.
     public static string CrashZip()

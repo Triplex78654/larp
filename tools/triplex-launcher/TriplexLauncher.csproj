@@ -23,5 +23,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Resource Include="icon.ico" />
+    <!-- Triplex's Discord link for crash reports: a local file git ignores, built into his releases only -->
+    <EmbeddedResource Include="webhook.txt" LogicalName="webhook.txt" Condition="Exists('webhook.txt')" />
   </ItemGroup>
 </Project>

@@ -293,8 +293,7 @@ public partial class MainWindow : Window
     /// After a crash: sends the report if a link is set (asking first unless "sans me demander").
     async Task OfferReport(Session s)
     {
-        var hook = state.GetValueOrDefault("crash_webhook", "");
-        if (!Core.ValidWebhook(hook))
+        if (Core.Webhook(state) == null)
         {
             Say("Le jeu a planté. Clique sur Réglages › « Mes journaux (zip) » et envoie le fichier à Triplex.");
             return;
@@ -318,7 +317,7 @@ public partial class MainWindow : Window
         {
             Say("Envoi du rapport à Triplex…");
             zip = await Task.Run(Core.CrashZip);
-            await Core.SendReport(state["crash_webhook"], zip, text);
+            await Core.SendReport(Core.Webhook(state)!, zip, text);
             Say(done);
         }
         catch (Exception ex) { Say("Rapport non envoyé : " + ex.Message + ". Utilise « Mes journaux (zip) » à la place."); }
@@ -338,13 +337,13 @@ public partial class MainWindow : Window
 
     void SaveReports(object sender, RoutedEventArgs e)
     {
-        if (StoreReports()) Say(state.ContainsKey("crash_webhook") ? "Rapports de plantage activés." : "Rapports de plantage désactivés : rien ne sera envoyé.");
+        if (StoreReports()) Say(Core.Webhook(state) != null ? "Rapports de plantage activés." : "Rapports de plantage désactivés : rien ne sera envoyé.");
     }
 
     async void TestReport(object sender, RoutedEventArgs e)
     {
         if (!StoreReports()) return;
-        if (!state.ContainsKey("crash_webhook")) { Say("Colle d'abord le lien d'envoi donné par Triplex."); return; }
+        if (Core.Webhook(state) == null) { Say("Colle d'abord le lien d'envoi donné par Triplex."); return; }
         TestSendBtn.IsEnabled = false;
         await Send($"🧪 Test d'envoi de **{Pseudo()}** · {hw?.Short} · {Core.Build()}", "Test envoyé : Triplex doit voir le message sur son Discord.");
         TestSendBtn.IsEnabled = true;

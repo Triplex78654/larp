@@ -424,7 +424,7 @@
             <Border Style="{StaticResource Card}">
               <StackPanel>
                 <TextBlock Text="RAPPORTS DE PLANTAGE" Style="{StaticResource Head}" Margin="0,0,0,6"/>
-                <TextBlock Foreground="{StaticResource Muted}" FontSize="12.5" TextWrapping="Wrap" Text="Si le jeu plante, le launcher envoie tes journaux à Triplex sur son Discord. Le rapport contient les journaux du jeu, tes réglages et le nom de ta carte et de ton processeur, sans ton nom d'utilisateur Windows. Sans lien, rien n'est envoyé."/>
+                <TextBlock Foreground="{StaticResource Muted}" FontSize="12.5" TextWrapping="Wrap" Text="Si le jeu plante, le launcher envoie tes journaux à Triplex sur son Discord. Le rapport contient les journaux du jeu, tes réglages et le nom de ta carte et de ton processeur, sans ton nom d'utilisateur Windows. Le lien de Triplex est déjà intégré : laisse la case vide. Le launcher te demande avant chaque envoi."/>
                 <TextBlock Text="Lien d'envoi donné par Triplex" Style="{StaticResource Label}" Margin="0,10,0,0"/>
                 <TextBox x:Name="WebhookBox" Margin="0,4,0,8" Padding="6,4" Background="#1E1828" Foreground="{StaticResource Fg}" BorderBrush="#3A2C48" CaretBrush="{StaticResource Fg}"/>
                 <TextBlock Text="Ton pseudo (pour que Triplex sache qui a planté)" Style="{StaticResource Label}"/>

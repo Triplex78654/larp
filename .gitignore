@@ -1,3 +1,6 @@
 /target
 **/*.rs.bk
 
+
+# Discord link built into the released launcher only, never committed
+tools/triplex-launcher/webhook.txt
