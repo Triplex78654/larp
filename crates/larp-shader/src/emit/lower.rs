@@ -2411,6 +2411,59 @@ pub(crate) fn resolve_host_float_bits(raw_bits: u32, is_nvidia: bool) -> u32 {
     if is_nvidia { raw_bits & 0b111 } else { 0 }
 }
 
+/// How a legacy multiply is lowered (`LARP_LEGACY_MUL`): `v_mul_legacy_f32`, and the
+/// products of `v_mac_legacy_f32` and `v_mad_legacy_f32`, whose rule is `0 × anything =
+/// +0` (D3D9's). The console compiler uses it for most of its products (537 of the 3290
+/// instructions of the heaviest compute program of a city frame), and the exact form is
+/// four vector instructions where the console's is one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LegacyMul {
+    /// Both factors compared with 0: two compares, an or, a select (unset, or any value
+    /// not below). On NVIDIA with `LARP_HOST_FLOAT` bit 1, as [`LegacyMul::Const`].
+    Exact,
+    /// `const`: as exact, the same bits for every input, with a factor that is a finite
+    /// non-zero constant left uncompared: one compare and a select for such a product
+    /// (`LARP_HOST_FLOAT` bit 1's form, on any host).
+    Const,
+    /// `nan0`: the plain product, and +0 where it is NaN: the legacy result wherever no
+    /// factor is NaN, but for the sign of a zero product (the plain product's, where the
+    /// legacy one is +0). A NaN factor times one not zero gives +0, where the legacy
+    /// product is NaN.
+    NanZero,
+    /// `plain`: the plain product: NaN where the legacy one is +0 (0 × ∞, 0 × NaN), and the
+    /// plain product's sign of zero.
+    Plain,
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_LEGACY_MUL: std::cell::Cell<Option<LegacyMul>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn set_test_legacy_mul(mode: Option<LegacyMul>) -> Option<LegacyMul> {
+    TEST_LEGACY_MUL.replace(mode)
+}
+
+/// [`LegacyMul`] as `LARP_LEGACY_MUL` asks (a translation switch: `crate::SWITCHES`).
+pub fn legacy_mul_mode() -> LegacyMul {
+    #[cfg(test)]
+    if let Some(mode) = TEST_LEGACY_MUL.get() {
+        return mode;
+    }
+    static MODE: std::sync::OnceLock<LegacyMul> = std::sync::OnceLock::new();
+    *MODE.get_or_init(|| parse_legacy_mul(std::env::var("LARP_LEGACY_MUL").ok().as_deref()))
+}
+
+fn parse_legacy_mul(value: Option<&str>) -> LegacyMul {
+    match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        Some("const") => LegacyMul::Const,
+        Some("nan0") => LegacyMul::NanZero,
+        Some("plain") => LegacyMul::Plain,
+        _ => LegacyMul::Exact,
+    }
+}
+
 /// Bitmask of enabled host float fast-paths (bit 0: FMax/FMin, bit 1: legacy_mul,
 /// bit 2: med3 clamp). Opt-in on NVIDIA via `LARP_HOST_FLOAT=1` (or bitmask `1..7`);
 /// defaults to `0` (off) so existing shader caches and default lowering stay unchanged.
@@ -5810,11 +5863,22 @@ impl<'a> Lower<'a> {
         }
         let m = self.s.m.bin(c, Bin::Mul, a, b);
         let zero = self.s.m.f32(0);
-        // NVIDIA host float fast-path (ported from longroad 630bdb4 / VIctory-RTX 7ef45ba4):
+        // `LARP_LEGACY_MUL` ([`LegacyMul`]).
+        let mode = legacy_mul_mode();
+        match mode {
+            LegacyMul::Plain => return m,
+            LegacyMul::NanZero => {
+                let nan = self.s.m.cmp(c, pred::UNO, m, m);
+                return self.s.m.select(c, nan, zero, m);
+            }
+            LegacyMul::Exact | LegacyMul::Const => {}
+        }
+        // NVIDIA host float fast-path (ported from longroad 630bdb4 / VIctory-RTX 7ef45ba4),
+        // and any host's with `LARP_LEGACY_MUL=const`:
         // check only the non-constant factor when one factor is a finite non-zero constant;
         // for two dynamic operands fall through to the 2-compare baseline instead of emitting
         // FAbs + FAbs + FMin + OEQ (which bloats DXIL without helping).
-        if host_float_bits() & 2 != 0 {
+        if host_float_bits() & 2 != 0 || mode == LegacyMul::Const {
             let nonzero_normal = |x: V| self.s.m.float_k(x).is_some_and(|k| k.is_normal());
             let asked = if nonzero_normal(a) {
                 Some(b)
