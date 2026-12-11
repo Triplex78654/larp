@@ -1050,6 +1050,95 @@ mod gpu {
             }
         }
 
+        struct ResetLegacyMul(Option<crate::emit::LegacyMul>);
+        impl Drop for ResetLegacyMul {
+            fn drop(&mut self) {
+                crate::emit::lower::set_test_legacy_mul(self.0);
+            }
+        }
+
+        /// [`eval_shader`] (float bits 0) with `v_mul_legacy_f32` lowered in `mode`.
+        fn eval_legacy(mode: crate::emit::LegacyMul, body: &[u32], cases: &[[u32; 4]]) -> Vec<(&'static str, Vec<u32>)> {
+            let prev = crate::emit::lower::set_test_legacy_mul(Some(mode));
+            let _guard = ResetLegacyMul(prev);
+            eval_shader(0, body, cases)
+        }
+
+        fn edge_pairs() -> Vec<[u32; 4]> {
+            let mut cases = Vec::new();
+            for &a in &EDGE_F32 {
+                for &b in &EDGE_F32 {
+                    cases.push([a, b, 0, 0]);
+                }
+            }
+            cases
+        }
+
+        #[test]
+        fn legacy_mul_const_mode_matches_the_exact_form_bit_for_bit() {
+            use crate::emit::LegacyMul;
+            let pairs = edge_pairs();
+            let dyn_body = [vop2(0x07, 0, 2, vgpr(1))];
+            let exact = eval_legacy(LegacyMul::Exact, &dyn_body, &pairs);
+            let fast = eval_legacy(LegacyMul::Const, &dyn_body, &pairs);
+            for ((label_e, e_res), (label_f, f_res)) in exact.iter().zip(fast.iter()) {
+                assert_eq!(label_e, label_f);
+                for (&[a, b, ..], (&g0, &g1)) in pairs.iter().zip(e_res.iter().zip(f_res.iter())) {
+                    assert!(bits_match_nan_aware(g1, g0), "{label_f} dynamic ({a:#010x}, {b:#010x}): const={g1:#010x}, exact={g0:#010x}");
+                }
+            }
+            let singles: Vec<[u32; 4]> = EDGE_F32.iter().map(|&a| [a, 0, 0, 0]).collect();
+            for cbits in [2.0f32.to_bits(), (-0.5f32).to_bits(), 0x0000_0001, 0, f32::INFINITY.to_bits(), 0x7FC0_0000] {
+                let body = [vop2(0x07, 0, 1, 0xFF), cbits];
+                let exact = eval_legacy(LegacyMul::Exact, &body, &singles);
+                let fast = eval_legacy(LegacyMul::Const, &body, &singles);
+                for ((_, e_res), (label_f, f_res)) in exact.iter().zip(fast.iter()) {
+                    for (&[a, ..], (&g0, &g1)) in singles.iter().zip(e_res.iter().zip(f_res.iter())) {
+                        assert!(
+                            bits_match_nan_aware(g1, g0),
+                            "{label_f} const({cbits:#010x}) ({a:#010x}): const={g1:#010x}, exact={g0:#010x}"
+                        );
+                    }
+                }
+            }
+        }
+
+        #[test]
+        fn legacy_mul_plain_mode_is_the_plain_product() {
+            use crate::emit::LegacyMul;
+            let pairs = edge_pairs();
+            let plain = eval_legacy(LegacyMul::Plain, &[vop2(0x07, 0, 2, vgpr(1))], &pairs);
+            let mul = eval_legacy(LegacyMul::Exact, &[vop2(0x08, 0, 2, vgpr(1))], &pairs);
+            for ((label_p, p_res), (label_m, m_res)) in plain.iter().zip(mul.iter()) {
+                assert_eq!(label_p, label_m);
+                for (&[a, b, ..], (&gp, &gm)) in pairs.iter().zip(p_res.iter().zip(m_res.iter())) {
+                    assert!(bits_match_nan_aware(gp, gm), "{label_p} ({a:#010x}, {b:#010x}): plain={gp:#010x}, v_mul_f32={gm:#010x}");
+                }
+            }
+        }
+
+        #[test]
+        fn legacy_mul_nan_zero_mode_differs_from_the_exact_form_only_at_a_nan_operand_or_a_zero_sign() {
+            use crate::emit::LegacyMul;
+            let pairs = edge_pairs();
+            let body = [vop2(0x07, 0, 2, vgpr(1))];
+            let exact = eval_legacy(LegacyMul::Exact, &body, &pairs);
+            let fast = eval_legacy(LegacyMul::NanZero, &body, &pairs);
+            for ((label_e, e_res), (label_f, f_res)) in exact.iter().zip(fast.iter()) {
+                assert_eq!(label_e, label_f);
+                for (&[a, b, ..], (&g0, &g1)) in pairs.iter().zip(e_res.iter().zip(f_res.iter())) {
+                    if f32::from_bits(a).is_nan() || f32::from_bits(b).is_nan() {
+                        continue;
+                    }
+                    if g0 & 0x7FFF_FFFF == 0 {
+                        assert_eq!(g1 & 0x7FFF_FFFF, 0, "{label_f} ({a:#010x}, {b:#010x}): nan0={g1:#010x}, exact={g0:#010x}");
+                    } else {
+                        assert!(bits_match_nan_aware(g1, g0), "{label_f} ({a:#010x}, {b:#010x}): nan0={g1:#010x}, exact={g0:#010x}");
+                    }
+                }
+            }
+        }
+
         #[test]
         fn med3_bit2_matches_baseline_for_all_permutations_and_edge_cases() {
             let single_cases: Vec<[u32; 4]> = EDGE_F32.iter().map(|&a| [a, 0, 0, 0]).collect();
