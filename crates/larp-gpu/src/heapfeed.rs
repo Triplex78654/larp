@@ -273,6 +273,19 @@ const MAX_SPAN_BYTES: u64 = 256 << 10;
 /// Maximum total gap bytes bridged across one flush batch.
 const MAX_BRIDGED_GAP_BYTES: u64 = 512 << 10;
 
+/// How far apart two queued small writes may be and still go up as one
+/// copy, the bytes between them read from the title's memory at the flush.
+/// None ([`COALESCE_GAP`] otherwise):
+/// - while the card owns no part of the heap yet (`cards_own` empty: before
+///   the first frame-heap flip registers GPU-written heaps 4 & 5), or with
+///   LARP_HEAP_CHECK=1, so CPU-side gap reads never overwrite GPU-owned ranges;
+/// - with `LARP_HEAP_DIRECT` writing in place: the gap's bytes go up later on the
+///   copy queue and would overwrite a newer write made in place there meanwhile
+///   (larpcity/larp#5707, RodriMora's GPU-hang repro: Xid 109 / 0x887A0005).
+fn bridge_gap(cards_own_empty: bool, check_active: bool, direct: bool) -> u64 {
+    if cards_own_empty || check_active || direct { 0 } else { COALESCE_GAP }
+}
+
 fn coalesce_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
@@ -729,10 +742,7 @@ impl Feed {
                 false
             }
         };
-        // Keep gap bridging disabled while `cards_own` is empty (before the first
-        // frame-heap flip registers GPU-written heaps 4 & 5) or when LARP_HEAP_CHECK=1
-        // is active, so CPU-side gap reads can never overwrite GPU-owned ranges.
-        let max_gap = if self.cards_own.is_empty() || check_active { 0 } else { COALESCE_GAP };
+        let max_gap = bridge_gap(self.cards_own.is_empty(), check_active, self.direct != 0);
         let mut writes = std::mem::take(&mut self.pending_small);
         let mut blocks = std::mem::take(&mut self.coalesced_blocks);
         coalesce_spans_into(
@@ -2425,6 +2435,14 @@ pub(crate) fn send(host: &crate::host::Host, number: u64) {
 #[cfg(test)]
 mod coalesce_tests {
     use super::*;
+
+    #[test]
+    fn no_gap_is_bridged_while_writes_go_in_place() {
+        assert_eq!(bridge_gap(false, false, false), COALESCE_GAP);
+        assert_eq!(bridge_gap(false, false, true), 0);
+        assert_eq!(bridge_gap(true, false, false), 0);
+        assert_eq!(bridge_gap(false, true, false), 0);
+    }
 
     #[test]
     fn coalesces_overlapping_touching_and_nearby_outside_cards_own() {
