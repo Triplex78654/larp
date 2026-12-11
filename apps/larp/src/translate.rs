@@ -342,6 +342,9 @@ fn translate(
     // The hash a run's log names the shader by (`hash=` in "first bind",
     // "shader does not translate", "host pipeline refused").
     let hash = blake3::hash(&bytes).to_hex()[..16].to_owned();
+    if only().is_some_and(|only| !only.contains(&hash)) {
+        return;
+    }
     let _zone = larp_tracy::zone!("translate (offline)", "{hash}");
     let example = || format!("{}{} #{hash}", path.display(), source.label());
     t.containers += 1;
@@ -831,10 +834,47 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// `LARP_TRANSLATE_ONLY=<hash>[,<hash>…]`: only the containers of these hashes (the 16 hex
+/// digits a run's log names a shader by, `#hash` in `--list`); the others are passed over
+/// uncounted. None (unset, or no hash listed): every container.
+fn only_from_env(value: Option<&str>) -> Option<HashSet<String>> {
+    let only: HashSet<String> = value?
+        .split(',')
+        .map(|h| h.trim().to_ascii_lowercase())
+        .filter(|h| !h.is_empty())
+        .collect();
+    (!only.is_empty()).then_some(only)
+}
+
+/// [`only_from_env`] of this run.
+fn only() -> Option<&'static HashSet<String>> {
+    static ONLY: std::sync::OnceLock<Option<HashSet<String>>> = std::sync::OnceLock::new();
+    ONLY.get_or_init(|| only_from_env(std::env::var("LARP_TRANSLATE_ONLY").ok().as_deref())).as_ref()
+}
+
 /// Parses the `LARP_HOST_MAX_WAVE` override. Trim shell-added whitespace,
 /// as other LARP switches do.
 fn host_max_wave_from_env(value: Option<&str>) -> Option<u32> {
     value.and_then(|value| value.trim().parse().ok())
+}
+
+#[cfg(test)]
+mod only_tests {
+    use super::only_from_env;
+
+    #[test]
+    fn only_takes_the_listed_hashes_trimmed_and_lowercased() {
+        let only = only_from_env(Some(" 39F0E9AEB156A61C, e5008781a83e9e6d ,,\n")).expect("a list");
+        assert_eq!(only.len(), 2);
+        assert!(only.contains("39f0e9aeb156a61c"));
+        assert!(only.contains("e5008781a83e9e6d"));
+    }
+
+    #[test]
+    fn only_unset_or_empty_takes_every_container() {
+        assert!(only_from_env(None).is_none());
+        assert!(only_from_env(Some(" , ")).is_none());
+    }
 }
 
 #[cfg(test)]
