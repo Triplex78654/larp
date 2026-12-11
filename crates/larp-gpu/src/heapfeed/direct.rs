@@ -55,6 +55,23 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed, Ordering::Release, Orderin
 /// size from address 0.
 const SPAN: usize = 64 << 10;
 
+/// `LARP_HEAP_STRIPE_KB`: the stripe's KiB, a power of two from 1 to 64; anything else (and
+/// unset) [`SPAN`]. A narrower stripe lets a copy waiting for its cut, or a write seen by a
+/// submission in flight, hold back fewer of the heap's bytes around it: the writes near it
+/// that would be queued behind it go in place.
+fn stripe_from_env(value: Option<&str>) -> usize {
+    match value.and_then(|v| v.trim().parse::<usize>().ok()) {
+        Some(kb) if (1..=64).contains(&kb) && kb.is_power_of_two() => kb << 10,
+        _ => SPAN,
+    }
+}
+
+/// [`stripe_from_env`] of this run.
+fn stripe() -> usize {
+    static STRIPE: OnceLock<usize> = OnceLock::new();
+    *STRIPE.get_or_init(|| stripe_from_env(std::env::var("LARP_HEAP_STRIPE_KB").ok().as_deref()))
+}
+
 /// `LARP_HEAP_DIRECT` (on by default in the Triplex builds, A/B 2026-12-11: +1.7 fps
 /// with `LARP_OBJECT_DIRECT`; `=0` or `=off` turns it off): whether the fed heap is
 /// requested in CPU-mapped card memory (`D3D12_HEAP_TYPE_GPU_UPLOAD`). Hosts without
@@ -93,30 +110,39 @@ enum Verdict {
 
 /// The two marks of every stripe of the heap.
 struct Marks {
+    /// Bytes of a stripe.
+    span: usize,
     copy: Box<[AtomicU64]>,
     direct: Box<[AtomicU64]>,
 }
 
-fn stripes_of(from: usize, to: usize) -> std::ops::RangeInclusive<usize> {
-    from / SPAN..=(to - 1) / SPAN
-}
-
 impl Marks {
     /// For a heap of `heap_len` bytes whose first fill is queued: every
-    /// stripe waits for its cut.
+    /// stripe ([`SPAN`] bytes) waits for its cut.
+    #[cfg(test)]
     fn new(heap_len: usize) -> Marks {
-        let stripes = heap_len.div_ceil(SPAN);
+        Marks::with_span(heap_len, SPAN)
+    }
+
+    /// [`Marks::new`] with stripes of `span` bytes (a power of two).
+    fn with_span(heap_len: usize, span: usize) -> Marks {
+        let stripes = heap_len.div_ceil(span);
         Marks {
+            span,
             copy: (0..stripes).map(|_| AtomicU64::new(PENDING)).collect(),
             direct: (0..stripes).map(|_| AtomicU64::new(0)).collect(),
         }
+    }
+
+    fn stripes_of(&self, from: usize, to: usize) -> std::ops::RangeInclusive<usize> {
+        from / self.span..=(to - 1) / self.span
     }
 
     /// Heap offsets `[from, to)` (`from < to`) against submissions cut up to
     /// `cut` and finished up to `finished`.
     fn check(&self, from: usize, to: usize, finished: u64, cut: u64) -> Verdict {
         let mut verdict = Verdict::InPlace;
-        for s in stripes_of(from, to) {
+        for s in self.stripes_of(from, to) {
             let (Some(c), Some(d)) = (self.copy.get(s), self.direct.get(s)) else { return Verdict::CopyPending };
             let (c, d) = (c.load(Relaxed), d.load(Relaxed));
             if !may_write(c, d, finished, cut) {
@@ -132,7 +158,7 @@ impl Marks {
     /// `[from, to)` written in place with submissions up to `cut` cut: the
     /// next one is the first to see it.
     fn wrote(&self, from: usize, to: usize, cut: u64) {
-        for s in stripes_of(from, to) {
+        for s in self.stripes_of(from, to) {
             if let Some(d) = self.direct.get(s) {
                 d.fetch_max(cut + 1, Relaxed);
             }
@@ -141,7 +167,7 @@ impl Marks {
 
     /// `[from, to)` queued for a copy: pending until a cut takes it.
     fn queued(&self, from: usize, to: usize) {
-        for s in stripes_of(from, to) {
+        for s in self.stripes_of(from, to) {
             if let Some(c) = self.copy.get(s) {
                 c.store(PENDING, Relaxed);
             }
@@ -153,7 +179,7 @@ impl Marks {
     /// under its lock), so each stripe's newest copy is among them.
     fn sent(&self, ranges: impl Iterator<Item = (u64, u64)>, number: u64) {
         for (at, len) in ranges.filter(|&(_, len)| len > 0) {
-            for s in stripes_of(at as usize, (at + len) as usize) {
+            for s in self.stripes_of(at as usize, (at + len) as usize) {
                 if let Some(c) = self.copy.get(s) {
                     c.store(number, Relaxed);
                 }
@@ -187,7 +213,11 @@ pub(super) fn in_use() -> bool {
 /// The heap's `heap_len` bytes went up whole by a queued copy (the first
 /// fill): every stripe waits for its cut.
 pub(super) fn start(heap_len: usize) {
-    let _ = MARKS.set(Marks::new(heap_len));
+    let span = stripe();
+    if span != SPAN {
+        tracing::info!(stripe_kib = span >> 10, "the fed heap's writes in place: stripes of LARP_HEAP_STRIPE_KB");
+    }
+    let _ = MARKS.set(Marks::with_span(heap_len, span));
 }
 
 /// Heap offsets `[from, to)` (`from < to`): whether they may be written in
@@ -335,7 +365,47 @@ pub(super) fn line(frames: f64) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Marks, PENDING, SPAN, Verdict, mapped_heap_allowed, may_write};
+    use super::{Marks, PENDING, SPAN, Verdict, mapped_heap_allowed, may_write, stripe_from_env};
+
+    /// `LARP_HEAP_STRIPE_KB`: a power of two from 1 to 64 KiB; anything else is today's 64.
+    #[test]
+    fn the_stripe_is_a_power_of_two_up_to_64_kib_else_64() {
+        assert_eq!(stripe_from_env(None), 64 << 10);
+        assert_eq!(stripe_from_env(Some("4")), 4 << 10);
+        assert_eq!(stripe_from_env(Some(" 16 ")), 16 << 10);
+        assert_eq!(stripe_from_env(Some("1")), 1 << 10);
+        assert_eq!(stripe_from_env(Some("3")), 64 << 10);
+        assert_eq!(stripe_from_env(Some("128")), 64 << 10);
+        assert_eq!(stripe_from_env(Some("0")), 64 << 10);
+        assert_eq!(stripe_from_env(Some("x")), 64 << 10);
+    }
+
+    /// A copy waiting for its cut holds back its own stripe only: with 4 KiB stripes a write
+    /// 4 KiB further on goes in place, where with the 64 KiB stripe the same write waits too.
+    #[test]
+    fn a_narrower_stripe_keeps_a_pending_copy_from_holding_back_its_neighbours() {
+        let narrow = Marks::with_span(SPAN, 4 << 10);
+        let wide = Marks::new(SPAN);
+        for m in [&narrow, &wide] {
+            m.sent([(0, SPAN as u64)].into_iter(), 10);
+            m.queued(100, 200);
+            assert_eq!(m.check(100, 200, 10, 10), Verdict::CopyPending);
+        }
+        assert_eq!(narrow.check(4 << 10, (4 << 10) + 64, 10, 10), Verdict::InPlace);
+        assert_eq!(wide.check(4 << 10, (4 << 10) + 64, 10, 10), Verdict::CopyPending);
+    }
+
+    /// A range across stripes is checked in each: with 4 KiB stripes, one that reaches into
+    /// a stripe seen by a submission in flight waits, and one in another stripe does not.
+    #[test]
+    fn a_range_across_narrow_stripes_is_checked_in_each() {
+        let m = Marks::with_span(SPAN, 4 << 10);
+        m.sent([(0, SPAN as u64)].into_iter(), 1);
+        // written in place before submission 8's cut: 8 sees stripe 2 (8 KiB..12 KiB)
+        m.wrote(9 << 10, (9 << 10) + 32, 7);
+        assert_eq!(m.check(0, 64, 7, 8), Verdict::InPlace);
+        assert_eq!(m.check((7 << 10) + 1000, (8 << 10) + 1000, 7, 8), Verdict::InFlight);
+    }
 
     #[test]
     fn a_pending_copy_keeps_the_stripe_queued() {
