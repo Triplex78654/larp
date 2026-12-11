@@ -1703,6 +1703,10 @@ impl<T> Picked<T> {
     }
 }
 
+/// The longest watched range [`Picks::met`] finds by where it begins (4 MiB);
+/// longer ones are looked at one by one.
+const WATCH_SHORT: u64 = 4 << 20;
+
 /// The pass's slots of one host heap, with what names the ones to look at
 /// again: a release by the entry of the view it ends, a change of host
 /// copies by the memory it is told for.
@@ -1720,6 +1724,13 @@ struct Picks<T = crate::shadow::Shadow> {
     by_entry: std::collections::BTreeSet<(u32, u32)>,
     /// The slots of each watched range.
     by_watch: crate::host::FastMap<(u64, u64), std::collections::BTreeSet<u32>>,
+    /// The watched ranges of `by_watch` of at most [`WATCH_SHORT`] bytes, in
+    /// order, and the longer ones: a pass finds those a change meets by
+    /// their beginnings ([`Picks::met`]). Looking at every watched range at
+    /// every pass was most of the pass in the city (on one recording thread,
+    /// some 2.7 ms a frame with its refreshes).
+    short: std::collections::BTreeSet<(u64, u64)>,
+    long: std::collections::BTreeSet<(u64, u64)>,
     /// Per host copy that slots' views read (by the copy's address): what
     /// they read of it ([`Span`]). Kept as slots are taken and put: a pass
     /// refreshes each copy over the span its views cover, and working the
@@ -1745,6 +1756,8 @@ impl<T> Default for Picks<T> {
             slots: Default::default(),
             by_entry: Default::default(),
             by_watch: Default::default(),
+            short: Default::default(),
+            long: Default::default(),
             spans: Default::default(),
             views: 0,
             published: None,
@@ -1839,6 +1852,43 @@ fn forget_heap_at(host_ptr: usize) {
 }
 
 impl<T> Picks<T> {
+    /// The order of [`Picks::short`] and [`Picks::long`] a watched range is
+    /// kept in, by its length.
+    fn order_of<'a>(
+        short: &'a mut std::collections::BTreeSet<(u64, u64)>,
+        long: &'a mut std::collections::BTreeSet<(u64, u64)>,
+        watch: (u64, u64),
+    ) -> &'a mut std::collections::BTreeSet<(u64, u64)> {
+        if watch.1.saturating_sub(watch.0) > WATCH_SHORT { long } else { short }
+    }
+
+    /// The slots whose watched range meets one of `changes` ([`joined`]),
+    /// added to `slots` (some more than once): the watched ranges a scan of
+    /// all of them with [`meets`] finds. A short one that meets the change
+    /// `[start, end)` begins before `end`, and ends past `start` within
+    /// [`WATCH_SHORT`] bytes of where it begins, so it begins at
+    /// `start - WATCH_SHORT` or later; an empty or inverted one (no longer
+    /// than zero) that ends past `start` begins past it too. The long ones
+    /// are few, and looked at one by one.
+    fn met(&self, changes: &[(u64, u64)], slots: &mut Vec<u32>) {
+        for &(start, end) in changes {
+            for watch in self.short.range((start.saturating_sub(WATCH_SHORT), 0)..(end, 0)) {
+                if watch.1 > start
+                    && let Some(at) = self.by_watch.get(watch)
+                {
+                    slots.extend(at.iter().copied());
+                }
+            }
+        }
+        for watch in &self.long {
+            if meets(changes, *watch)
+                && let Some(at) = self.by_watch.get(watch)
+            {
+                slots.extend(at.iter().copied());
+            }
+        }
+    }
+
     fn take(&mut self, slot: u32) -> Option<Picked<T>> {
         let was = self.slots.remove(&slot)?;
         if let Some(entry) = was.entry {
@@ -1883,6 +1933,7 @@ impl<T> Picks<T> {
             at.remove(&slot);
             if at.is_empty() {
                 self.by_watch.remove(&was.watch);
+                Self::order_of(&mut self.short, &mut self.long, was.watch).remove(&was.watch);
             }
         }
         Some(was)
@@ -1918,7 +1969,11 @@ impl<T> Picks<T> {
             }
             self.views += 1;
         }
-        self.by_watch.entry(picked.watch).or_default().insert(slot);
+        let at = self.by_watch.entry(picked.watch).or_default();
+        if at.is_empty() {
+            Self::order_of(&mut self.short, &mut self.long, picked.watch).insert(picked.watch);
+        }
+        at.insert(slot);
         self.slots.insert(slot, picked);
     }
 
@@ -4088,11 +4143,7 @@ impl State {
                 let released = slots.len();
                 if !changes.is_empty() {
                     let changes = joined(changes);
-                    for (watch, at) in &picks.by_watch {
-                        if meets(&changes, *watch) {
-                            slots.extend(at.iter().copied());
-                        }
-                    }
+                    picks.met(&changes, &mut slots);
                 }
                 why[0] = written as u64;
                 why[1] = (released - written) as u64;
@@ -8363,7 +8414,7 @@ mod picks_tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    use super::{HeapPass, Mutex, Picked, Picks};
+    use super::{HeapPass, Mutex, Picked, Picks, WATCH_SHORT, joined, meets};
 
     fn snap_sorted(picks: &mut Picks<u32>) -> Vec<(u32, u64, u64)> {
         let mut out: Vec<(u32, u64, u64)> =
@@ -8470,6 +8521,81 @@ mod picks_tests {
             picks.update(slot, now);
             assert_eq!(snap_sorted(&mut picks), expected_from_slots(&picks));
         }
+    }
+
+    /// What a pass found by looking at every watched range ([`meets`]), the
+    /// slots in order and once each.
+    fn met_by_scan(picks: &Picks<u32>, changes: &[(u64, u64)]) -> Vec<u32> {
+        let mut slots: Vec<u32> = picks
+            .by_watch
+            .iter()
+            .filter(|(watch, _)| meets(changes, **watch))
+            .flat_map(|(_, at)| at.iter().copied())
+            .collect();
+        slots.sort_unstable();
+        slots.dedup();
+        slots
+    }
+
+    #[test]
+    fn picks_met_finds_the_slots_a_scan_of_every_watch_finds() {
+        let mut picks = Picks::<u32>::default();
+        let copy = Arc::new(7u32);
+        let mut state: u64 = 0x0bad_5eed_cafe_f00d;
+        let mut next = || {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            state >> 32
+        };
+        for round in 0..3_000 {
+            let slot = (next() % 256) as u32;
+            let now = match next() % 8 {
+                0 => None,
+                // Long watches (past the short bound), empty and inverted ones.
+                1 => {
+                    let from = next() % (1 << 30);
+                    Some(Picked { copy: None, watch: (from, from + WATCH_SHORT + next() % (1 << 26)), entry: None })
+                }
+                2 => {
+                    let at = next() % (1 << 24);
+                    Some(Picked { copy: None, watch: (at, at), entry: None })
+                }
+                3 => {
+                    let at = next() % (1 << 24);
+                    Some(Picked { copy: None, watch: (at + 64, at), entry: None })
+                }
+                _ => {
+                    let from = next() % (1 << 26);
+                    let len = 1 + next() % (WATCH_SHORT + 1);
+                    Some(Picked { copy: Some((copy.clone(), from, from + len)), watch: (from, from + len), entry: None })
+                }
+            };
+            picks.update(slot, now);
+            if round % 10 != 0 {
+                continue;
+            }
+            let ranges: Vec<(u64, u64)> = (0..(next() % 12))
+                .map(|_| {
+                    let start = next() % (1 << 27);
+                    (start, start + 1 + next() % (1 << (next() % 24)))
+                })
+                .collect();
+            let changes = joined(ranges);
+            let mut found = Vec::new();
+            picks.met(&changes, &mut found);
+            found.sort_unstable();
+            found.dedup();
+            assert_eq!(found, met_by_scan(&picks, &changes), "round {round}, changes {changes:x?}");
+        }
+        // Every watched range is in one of the two orders, and no other.
+        let mut indexed: Vec<(u64, u64)> = picks.short.iter().chain(picks.long.iter()).copied().collect();
+        indexed.sort_unstable();
+        let mut watched: Vec<(u64, u64)> = picks.by_watch.keys().copied().collect();
+        watched.sort_unstable();
+        assert_eq!(indexed, watched);
+        for slot in 0..256 {
+            picks.update(slot, None);
+        }
+        assert!(picks.by_watch.is_empty() && picks.short.is_empty() && picks.long.is_empty());
     }
 
     #[test]
