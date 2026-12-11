@@ -15,7 +15,11 @@
 //! made under `OWNED_SENDS` (so in order with the uploads queued around it);
 //! the bytes are written under the copy's own lock with `OWNED_SENDS` let
 //! go, inside the close's call, so before any title submission that comes
-//! after the close.
+//! after the close. A submission cut while the bytes are still being written
+//! (a call made before the close, held at a memory wait, or from another
+//! thread) would see the object half written where the queued upload gave it
+//! the whole old object: the write is counted with the fed heap's writes in
+//! place (`crate::heapfeed::direct_writing_outside`), and the cut waits for it.
 
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
@@ -76,13 +80,25 @@ pub(super) fn written(shadow: &Arc<Shadow>) -> bool {
     let (Some(d), Some(object)) = (&shadow.object_direct, &shadow.uploaded) else { return false };
     let len = shadow.len as usize;
     let sends = OWNED_SENDS.lock().unwrap_or_else(|e| e.into_inner());
+    let epoch = crate::heapfeed::direct_epoch();
     let (finished, cut) = (crate::host::finished(), crate::heapfeed::direct_cut());
-    if !crate::heapfeed::direct_may_write(d.marks[0].load(Relaxed), d.marks[1].load(Relaxed), finished, cut) {
+    if !crate::heapfeed::direct_may_write(d.marks[0].load(Relaxed), d.marks[1].load(Relaxed), finished, cut)
+        || !crate::heapfeed::direct_writing_outside(epoch)
+    {
         drop(sends);
         COUNTS[2].fetch_add(1, Relaxed);
         COUNTS[3].fetch_add(len as u64, Relaxed);
         return false;
     }
+    // Counted until the bytes are in; a guard, so that a cut never waits for a
+    // write that is not being made.
+    struct Counted(u64);
+    impl Drop for Counted {
+        fn drop(&mut self) {
+            crate::heapfeed::direct_written(self.0);
+        }
+    }
+    let counted = Counted(epoch);
     d.marks[1].fetch_max(cut + 1, Relaxed);
     #[cfg(feature = "diagnostics")]
     check::written(shadow);
@@ -111,6 +127,7 @@ pub(super) fn written(shadow: &Arc<Shadow>) -> bool {
     }
     // (Drains the write-combining buffers before the lock goes.)
     std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
+    drop(counted);
     drop(writing);
     COUNTS[0].fetch_add(1, Relaxed);
     COUNTS[1].fetch_add(len as u64, Relaxed);
