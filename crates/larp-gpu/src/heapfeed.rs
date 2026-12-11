@@ -363,15 +363,25 @@ fn can_coalesce_span(
 const GAP_MOST: usize = 4096;
 
 /// [`GAP_MOST`], or `LARP_HEAPFEED_GAP_KB` KiB for an A/B of how far gaps are filled.
+/// `0` turns the fill off: neither gaps nor pads are filled, each copy is
+/// queued as the title announced it.
 fn gap_most() -> usize {
     static MOST: OnceLock<usize> = OnceLock::new();
     *MOST.get_or_init(|| {
-        let most = std::env::var("LARP_HEAPFEED_GAP_KB").ok().and_then(|v| v.trim().parse::<usize>().ok()).map_or(GAP_MOST, |kb| kb.clamp(1, 1024) * 1024);
-        if most != GAP_MOST {
+        let most = gap_most_from(std::env::var("LARP_HEAPFEED_GAP_KB").ok().as_deref());
+        if most == 0 {
+            tracing::info!("fed heap: gap and pad fill off (LARP_HEAPFEED_GAP_KB=0)");
+        } else if most != GAP_MOST {
             tracing::info!(bytes = most, "fed heap: gaps filled up to LARP_HEAPFEED_GAP_KB");
         }
         most
     })
+}
+
+/// `LARP_HEAPFEED_GAP_KB`'s value as bytes: KiB up to 1024, `0` for off,
+/// [`GAP_MOST`] when unset or not a number.
+fn gap_most_from(value: Option<&str>) -> usize {
+    value.and_then(|v| v.trim().parse::<usize>().ok()).map_or(GAP_MOST, |kb| kb.min(1024) * 1024)
 }
 
 /// Whether `[from, to)` meets none of `own` (sorted and apart).
@@ -487,7 +497,7 @@ impl Feed {
         }
         // The cut's pad, filled with the title's bytes there when it may be
         // (it makes the copy after it coalesce).
-        let pad = if arena.is_some() { pad_fillable(len, to, end, &self.cards_own) } else { None };
+        let pad = if arena.is_some() && gap_most() > 0 { pad_fillable(len, to, end, &self.cards_own) } else { None };
         self.queue_piece(start, from, to, pad, buffer, offset, data, arena);
         Ok(())
     }
@@ -2379,6 +2389,19 @@ mod tests {
         assert_eq!(gap_fillable(0x0800, 0x1000, start, end, &[]), None);
         assert_eq!(gap_fillable(0xFF00, 0x10010, start, end, &[]), None);
         assert_eq!(gap_fillable(0x1000, 0x1000, start, end, &[]), None);
+    }
+
+    #[test]
+    fn gap_kb_switch_turns_the_fill_off_at_zero() {
+        // Unset or not a number: the default.
+        assert_eq!(gap_most_from(None), GAP_MOST);
+        assert_eq!(gap_most_from(Some("lots")), GAP_MOST);
+        // 0 is off (it used to read as 1 KiB, leaving no way to turn the fill off).
+        assert_eq!(gap_most_from(Some("0")), 0);
+        assert_eq!(gap_most_from(Some(" 0 ")), 0);
+        // KiB, capped at 1024.
+        assert_eq!(gap_most_from(Some("16")), 16 * 1024);
+        assert_eq!(gap_most_from(Some("4096")), 1024 * 1024);
     }
 
     #[test]
