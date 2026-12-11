@@ -1117,24 +1117,92 @@ mod gpu {
             }
         }
 
+        /// `LARP_TRY_ONLY`: the hashes as their 16 hex digits, any case, comma-separated;
+        /// nothing listed is no list.
         #[test]
-        fn legacy_mul_nan_zero_mode_differs_from_the_exact_form_only_at_a_nan_operand_or_a_zero_sign() {
+        fn try_only_takes_hashes_as_hex_digits() {
+            let set = crate::emit::lower::try_only_from_env(Some(" E5008781A83E9E6D, 39f0e9aeb156a61c ,,")).expect("a list");
+            assert_eq!(set.len(), 2);
+            assert!(set.contains(&0xe500_8781_a83e_9e6d));
+            assert!(set.contains(&0x39f0_e9ae_b156_a61c));
+            assert!(crate::emit::lower::try_only_from_env(None).is_none());
+            assert!(crate::emit::lower::try_only_from_env(Some(" , zz")).is_none());
+        }
+
+        /// A trial mode (`LARP_LEGACY_MUL=plain`) with `LARP_TRY_ONLY` listing other programs
+        /// only: this program's product is the exact form's. Without a list, the plain one
+        /// (which differs at 0 x infinity).
+        #[test]
+        fn try_only_keeps_a_trial_mode_to_the_programs_listed() {
             use crate::emit::LegacyMul;
             let pairs = edge_pairs();
             let body = [vop2(0x07, 0, 2, vgpr(1))];
             let exact = eval_legacy(LegacyMul::Exact, &body, &pairs);
-            let fast = eval_legacy(LegacyMul::NanZero, &body, &pairs);
-            for ((label_e, e_res), (label_f, f_res)) in exact.iter().zip(fast.iter()) {
-                assert_eq!(label_e, label_f);
-                for (&[a, b, ..], (&g0, &g1)) in pairs.iter().zip(e_res.iter().zip(f_res.iter())) {
-                    if f32::from_bits(a).is_nan() || f32::from_bits(b).is_nan() {
-                        continue;
+            let listed_elsewhere = {
+                let only: std::collections::HashSet<u64> = [0x0123_4567_89ab_cdef].into_iter().collect();
+                let was = crate::emit::lower::set_test_try_only(Some(Some(only)));
+                let r = eval_legacy(LegacyMul::Plain, &body, &pairs);
+                crate::emit::lower::set_test_try_only(was);
+                r
+            };
+            let unlisted = eval_legacy(LegacyMul::Plain, &body, &pairs);
+            let mut plain_differs = false;
+            for (((label, e_res), (_, l_res)), (_, u_res)) in exact.iter().zip(listed_elsewhere.iter()).zip(unlisted.iter()) {
+                for (&[a, b, ..], ((&ge, &gl), &gu)) in pairs.iter().zip(e_res.iter().zip(l_res.iter()).zip(u_res.iter())) {
+                    assert!(bits_match_nan_aware(gl, ge), "{label} ({a:#010x}, {b:#010x}): listed elsewhere={gl:#010x}, exact={ge:#010x}");
+                    plain_differs |= !bits_match_nan_aware(gu, ge);
+                }
+            }
+            assert!(plain_differs, "without a list the plain form should apply");
+        }
+
+        /// `nan0` against the exact form, for one backend's results: where the exact product
+        /// is a NaN, `nan0` gives `nan_gives` (`None`: a NaN too); where it is -0 (a product
+        /// of two non-zero factors that underflows: a ±0 factor gives +0), and with
+        /// `any_zero_sign` where it is +0, ±0; everywhere else the same bits.
+        fn check_nan_zero(label: &str, cases: &[[u32; 4]], exact: &[u32], nan0: &[u32], nan_gives: Option<u32>, any_zero_sign: bool) {
+            for (&[a, b, ..], (&e, &n)) in cases.iter().zip(exact.iter().zip(nan0.iter())) {
+                let ok = if f32::from_bits(e).is_nan() {
+                    match nan_gives {
+                        Some(bits) => n == bits,
+                        None => f32::from_bits(n).is_nan(),
                     }
-                    if g0 & 0x7FFF_FFFF == 0 {
-                        assert_eq!(g1 & 0x7FFF_FFFF, 0, "{label_f} ({a:#010x}, {b:#010x}): nan0={g1:#010x}, exact={g0:#010x}");
-                    } else {
-                        assert!(bits_match_nan_aware(g1, g0), "{label_f} ({a:#010x}, {b:#010x}): nan0={g1:#010x}, exact={g0:#010x}");
-                    }
+                } else if e == 0x8000_0000 || (any_zero_sign && e == 0) {
+                    n & 0x7FFF_FFFF == 0
+                } else {
+                    n == e
+                };
+                assert!(ok, "{label} ({a:#010x}, {b:#010x}): nan0={n:#010x}, exact={e:#010x}");
+            }
+        }
+
+        /// `LARP_LEGACY_MUL=nan0`: 0 x anything is +0 as in the exact form (a ±0 factor, also
+        /// against an infinity or a NaN); a NaN met by a non-zero factor gives +0 where the
+        /// console gives a NaN. A positive normal constant factor gives the plain product, the
+        /// legacy one but for the sign of zero at a ±0 other factor (a NaN stays a NaN); a
+        /// negative one, the exact bits.
+        #[test]
+        fn legacy_mul_nan_zero_mode_matches_the_exact_form_but_where_a_nan_meets_a_non_zero() {
+            use crate::emit::LegacyMul;
+            let pairs = edge_pairs();
+            let dyn_body = [vop2(0x07, 0, 2, vgpr(1))];
+            let exact = eval_legacy(LegacyMul::Exact, &dyn_body, &pairs);
+            let nan0 = eval_legacy(LegacyMul::NanZero, &dyn_body, &pairs);
+            for ((label_e, e_res), (label_n, n_res)) in exact.iter().zip(nan0.iter()) {
+                assert_eq!(label_e, label_n);
+                check_nan_zero(&format!("{label_n} dynamic"), &pairs, e_res, n_res, Some(0), false);
+            }
+            let singles: Vec<[u32; 4]> = EDGE_F32.iter().map(|&a| [a, 0, 0, 0]).collect();
+            for cbits in [2.0f32.to_bits(), (-0.5f32).to_bits(), 0x0000_0001, 0, f32::INFINITY.to_bits(), 0x7FC0_0000] {
+                let body = [vop2(0x07, 0, 1, 0xFF), cbits];
+                let exact = eval_legacy(LegacyMul::Exact, &body, &singles);
+                let nan0 = eval_legacy(LegacyMul::NanZero, &body, &singles);
+                let k = f32::from_bits(cbits);
+                let nan_gives = if k.is_normal() { None } else { Some(0) };
+                let any_zero_sign = k.is_normal() && k > 0.0;
+                for ((label_e, e_res), (label_n, n_res)) in exact.iter().zip(nan0.iter()) {
+                    assert_eq!(label_e, label_n);
+                    check_nan_zero(&format!("{label_n} const({cbits:#010x})"), &singles, e_res, n_res, nan_gives, any_zero_sign);
                 }
             }
         }
@@ -1405,6 +1473,39 @@ mod gpu {
             assert_eq!(widened, 0, "wave32 host {host_wave32}: {handles:?}");
             assert!(all_non_uniform(&handles), "wave32 host {host_wave32}: {handles:?}");
         }
+    }
+
+    /// Two per-lane skips (`s_and_saveexec` of a per-lane compare, `s_cbranch_execz`) around a
+    /// vector move only: nothing written in them is read where the other lanes run, so the
+    /// lowering asks for no branch to be the wave's.
+    fn two_vector_skips() -> Vec<u32> {
+        let mut body = Vec::new();
+        for (k, s) in [(0, 20), (1, 21)] {
+            body.extend([v_cmp_eq_v0(k), s_and_saveexec_vcc(s), s_cbranch_execz(1), vop1(0x001, 0, vgpr(1)), s_or_exec(s)]);
+        }
+        body
+    }
+
+    /// The branches [`two_vector_skips`] (a wave32 program on a wave32 host, `threads` in its
+    /// group) takes wave-wide through `emit`, with `LARP_WHOLE_WAVES` `on` or off.
+    fn widened_with_whole_waves(on: bool, threads: u32) -> usize {
+        super::super::WIDENED.set(0);
+        let was = lower::set_test_whole_waves(Some(on));
+        let host = lower::TEST_HOST_WAVE32.replace(Some(true));
+        build_cs_with(&two_vector_skips(), false, [threads, 1, 1], false, true);
+        lower::TEST_HOST_WAVE32.set(host);
+        lower::set_test_whole_waves(was);
+        super::super::WIDENED.get()
+    }
+
+    /// `LARP_WHOLE_WAVES`: a program in a group of one wave takes every branch on a lane mask
+    /// wave-wide (both skips), as the console's wave does; without it, neither. In a group of
+    /// four waves, neither either way (each wave would decide on its own).
+    #[test]
+    fn whole_waves_takes_every_lane_mask_branch_of_a_one_wave_group_wave_wide() {
+        assert_eq!(widened_with_whole_waves(false, 32), 0, "off");
+        assert_eq!(widened_with_whole_waves(true, 32), 2, "on, one wave");
+        assert_eq!(widened_with_whole_waves(true, 128), 0, "on, four waves");
     }
 
     /// A panic inside [`lower::with_split_joins`] (caught, as a compile worker does) leaves the

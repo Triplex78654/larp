@@ -2425,10 +2425,13 @@ pub enum LegacyMul {
     /// non-zero constant left uncompared: one compare and a select for such a product
     /// (`LARP_HOST_FLOAT` bit 1's form, on any host).
     Const,
-    /// `nan0`: the plain product, and +0 where it is NaN: the legacy result wherever no
-    /// factor is NaN, but for the sign of a zero product (the plain product's, where the
-    /// legacy one is +0). A NaN factor times one not zero gives +0, where the legacy
-    /// product is NaN.
+    /// `nan0`: the plain product where it is neither ±0 nor NaN, and +0 where it is: three
+    /// vector instructions where the exact form has four and a scalar or. The legacy result
+    /// for every input but a NaN factor times one not zero (+0 here, NaN on the console) and a
+    /// product of two non-zero factors that underflows (+0 here where it may be -0). With a
+    /// positive normal constant factor (a fifth of the legacy products of the heaviest
+    /// programs), the plain product: one instruction, the legacy result but for the sign of
+    /// zero at a ±0 other factor; with a negative one, as `const`.
     NanZero,
     /// `plain`: the plain product: NaN where the legacy one is +0 (0 × ∞, 0 × NaN), and the
     /// plain product's sign of zero.
@@ -2445,8 +2448,81 @@ pub(crate) fn set_test_legacy_mul(mode: Option<LegacyMul>) -> Option<LegacyMul> 
     TEST_LEGACY_MUL.replace(mode)
 }
 
-/// [`LegacyMul`] as `LARP_LEGACY_MUL` asks (a translation switch: `crate::SWITCHES`).
+#[cfg(test)]
+thread_local! {
+    static TEST_WHOLE_WAVES: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn set_test_whole_waves(on: Option<bool>) -> Option<bool> {
+    TEST_WHOLE_WAVES.replace(on)
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_TRY_ONLY: std::cell::RefCell<Option<Option<std::collections::HashSet<u64>>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn set_test_try_only(
+    only: Option<Option<std::collections::HashSet<u64>>>,
+) -> Option<Option<std::collections::HashSet<u64>>> {
+    TEST_TRY_ONLY.with(|t| t.replace(only))
+}
+
+/// `LARP_TRY_ONLY=<hash>[,<hash>…]` (a translation switch: `crate::SWITCHES`): the trial
+/// switches ([`legacy_mul_mode`], [`whole_waves`]) apply to the programs of these hashes
+/// only (the 16 hex digits a run's log names a program by), every other program translates as
+/// without them: a trial changes the pipelines of those programs alone, which the driver then
+/// compiles again, not every pipeline of the title. None (unset, or no hash listed): every
+/// program.
+pub(crate) fn try_only_from_env(value: Option<&str>) -> Option<std::collections::HashSet<u64>> {
+    let set: std::collections::HashSet<u64> =
+        value?.split(',').filter_map(|h| u64::from_str_radix(h.trim(), 16).ok()).collect();
+    (!set.is_empty()).then_some(set)
+}
+
+/// Whether the trial switches apply to the program being emitted ([`try_only_from_env`]).
+fn tried() -> bool {
+    let hash = super::by_hash::current_hash();
+    #[cfg(test)]
+    if let Some(only) = TEST_TRY_ONLY.with(|t| t.borrow().clone()) {
+        return only.is_none_or(|set| set.contains(&hash));
+    }
+    static ONLY: std::sync::OnceLock<Option<std::collections::HashSet<u64>>> = std::sync::OnceLock::new();
+    ONLY.get_or_init(|| try_only_from_env(std::env::var("LARP_TRY_ONLY").ok().as_deref()))
+        .as_ref()
+        .is_none_or(|set| set.contains(&hash))
+}
+
+/// `LARP_WHOLE_WAVES=1` (a translation switch: `crate::SWITCHES`): a compute program in a
+/// group of one console wave whose waves are the host's takes every branch on a lane mask by
+/// the whole wave, as the console does (`super::emit_forms`); with `LARP_TRY_ONLY`, only the
+/// programs it lists.
+pub fn whole_waves() -> bool {
+    asked_whole_waves() && tried()
+}
+
+fn asked_whole_waves() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_WHOLE_WAVES.get() {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var("LARP_WHOLE_WAVES").is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true"))
+    })
+}
+
+/// [`LegacyMul`] as `LARP_LEGACY_MUL` asks (a translation switch: `crate::SWITCHES`); with
+/// `LARP_TRY_ONLY`, for the programs it lists only (the others: exact).
 pub fn legacy_mul_mode() -> LegacyMul {
+    let mode = asked_legacy_mul();
+    if mode != LegacyMul::Exact && !tried() { LegacyMul::Exact } else { mode }
+}
+
+fn asked_legacy_mul() -> LegacyMul {
     #[cfg(test)]
     if let Some(mode) = TEST_LEGACY_MUL.get() {
         return mode;
@@ -5868,8 +5944,31 @@ impl<'a> Lower<'a> {
         match mode {
             LegacyMul::Plain => return m,
             LegacyMul::NanZero => {
-                let nan = self.s.m.cmp(c, pred::UNO, m, m);
-                return self.s.m.select(c, nan, zero, m);
+                // A normal constant factor: the legacy product is the plain one but at a ±0
+                // other factor, where it is +0 (a NaN stays a NaN, as on the console). A
+                // positive one: the plain product, whose sign of zero there is the other
+                // factor's (`m + 0` would be +0, but AMD's compiler drops the `+ 0`). A
+                // negative one: that factor compared with 0, as `const` (one in 200 such
+                // products in the heaviest programs of a city frame).
+                let normal = |x: V| self.s.m.float_k(x).filter(|k| k.is_normal());
+                let (k, other) = match (normal(a), normal(b)) {
+                    (Some(k), _) => (Some(k), b),
+                    (None, Some(k)) => (Some(k), a),
+                    (None, None) => (None, a),
+                };
+                if let Some(k) = k {
+                    if k > 0.0 {
+                        return m;
+                    }
+                    let z = self.s.m.cmp(c, pred::OEQ, other, zero);
+                    return self.s.m.select(c, z, zero, m);
+                }
+                // `|m| > 0`, ordered: false for ±0 and for a NaN – the product of a ±0 factor
+                // with anything, +0 in the legacy rule, and a NaN factor's with a non-zero one,
+                // a NaN on the console – true for every other product, an infinity too.
+                let size = self.unary(6, m);
+                let live = self.s.m.cmp(c, pred::OGT, size, zero);
+                return self.s.m.select(c, live, m, zero);
             }
             LegacyMul::Exact | LegacyMul::Const => {}
         }

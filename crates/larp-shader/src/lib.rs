@@ -141,4 +141,6 @@ pub const SWITCHES: &[&str] = &[
     "LARP_MESH_EDGE_FLAGS",
     "LARP_SHADER_LOOP_LIMIT",
     "LARP_SHADER_OPT",
+    "LARP_TRY_ONLY",
+    "LARP_WHOLE_WAVES",
 ];
