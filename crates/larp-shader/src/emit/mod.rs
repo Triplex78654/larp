@@ -562,6 +562,22 @@ fn emit_forms(
             return local.map(|(shader, _)| shader);
         }
     }
+    // `LARP_WHOLE_WAVES=1` ([`lower::whole_waves`]): a compute program whose waves are the
+    // host's, in a group of one console wave, takes every branch on a lane mask as the console
+    // does, by the whole wave ([`widen_with`] with all of them). A scalar written in such a
+    // branch's region is then the wave's one value past it, as on the console, rather than a
+    // value per lane joined at its end: a register for the wave, not one per lane, and no
+    // first-lane read to bring it back each time a scalar is needed. Where that form does not
+    // translate, the forms below as before.
+    if lower::whole_waves() && one_console_wave(native) {
+        let all: Vec<usize> =
+            (0..p.blocks.len()).filter(|&b| st.wave_any.get(b).copied().flatten().is_some()).collect();
+        if !all.is_empty()
+            && let Ok(made) = widen_with(c, native, p, false, all, None)
+        {
+            return Ok(made.0);
+        }
+    }
     let original = emit_program(c, native, p, st, io, res);
     // A console wave64 compute program on a host of 32-lane waves that
     // still needs 64 lanes, or whose cross-lane code sits where not every
@@ -918,6 +934,16 @@ fn widen_with(
         }
         wide.extend(more);
     }
+}
+
+/// Whether `native` is a compute program whose thread group is one console wave run as one
+/// host wave: at most the console wave's lanes (64 with `wave64`, else 32), and not a wave64
+/// program on a host of 32-lane waves (two host waves to a console wave).
+fn one_console_wave(native: &NativeProgram) -> bool {
+    let crate::native::StageIo::Cs(cs) = &native.io else { return false };
+    let lanes = if native.wave64 { 64 } else { 32 };
+    let threads: u32 = cs.threads.iter().product();
+    native.stage == HwStage::Cs && (1..=lanes).contains(&threads) && !(native.wave64 && host_uses_wave32())
 }
 
 /// The bits of a corner's vertex index in a mesh primitive export. The hardware's export
