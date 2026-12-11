@@ -1,4 +1,4 @@
-//! `LARP_OBJECT_DIRECT=1` (opt-in, default off; originally by Nipeno,
+//! `LARP_OBJECT_DIRECT` (on by default in the Triplex builds, `=0` turns it off; originally by Nipeno,
 //! `RicerBoy/DropItLikeItsHot#289`, GPL-3.0): a buffer
 //! object's copy in card memory the CPU maps (`Shadow::uploaded_copy`), and
 //! the whole object written there in place at a write lock's close, where

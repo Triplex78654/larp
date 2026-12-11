@@ -60,7 +60,7 @@ use crate::host::{CopyClass, CopyRef};
 use crate::shadow::Shadow;
 use crate::staging::{Made, Piece, Staging, Want};
 
-/// `LARP_HEAP_DIRECT=1` (opt-in, default off): announcements written in place.
+/// `LARP_HEAP_DIRECT` (on by default in the Triplex builds, `=0` turns it off): announcements written in place.
 mod direct;
 
 /// `LARP_HEAP_DIRECT`: whether the fed heap is asked for in card memory the

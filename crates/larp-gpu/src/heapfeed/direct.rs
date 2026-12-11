@@ -1,4 +1,4 @@
-//! `LARP_HEAP_DIRECT=1` (opt-in, default off; originally by Nipeno,
+//! `LARP_HEAP_DIRECT` (on by default in the Triplex builds, `=0` turns it off; originally by Nipeno,
 //! `RicerBoy/DropItLikeItsHot#289`, GPL-3.0): the fed heap's
 //! card buffer in card memory the CPU maps (GPU_UPLOAD, `Shadow::fed_copy`),
 //! and an announcement written into it in place where that is as safe as
@@ -55,17 +55,13 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed, Ordering::Release, Orderin
 /// size from address 0.
 const SPAN: usize = 64 << 10;
 
-/// `LARP_HEAP_DIRECT=1` (opt-in, default off): whether the fed heap is requested
-/// in CPU-mapped card memory (`D3D12_HEAP_TYPE_GPU_UPLOAD`). Hosts without GPU
-/// upload heaps fall back to the copy queue regardless. Read once.
+/// `LARP_HEAP_DIRECT` (on by default in the Triplex builds, A/B 2026-12-11: +1.7 fps
+/// with `LARP_OBJECT_DIRECT`; `=0` or `=off` turns it off): whether the fed heap is
+/// requested in CPU-mapped card memory (`D3D12_HEAP_TYPE_GPU_UPLOAD`). Hosts without
+/// GPU upload heaps fall back to the copy queue regardless. Read once.
 pub(crate) fn wanted() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
-        std::env::var("LARP_HEAP_DIRECT").is_ok_and(|v| {
-            let v = v.trim();
-            v == "1" || v.eq_ignore_ascii_case("on") || v.eq_ignore_ascii_case("true")
-        })
-    })
+    crate::perf_flags::env_bool(&ON, "LARP_HEAP_DIRECT", "fed heap written in place in card memory the CPU maps")
 }
 
 /// Whether the fed heap may be made in CPU-mapped card memory: requires
