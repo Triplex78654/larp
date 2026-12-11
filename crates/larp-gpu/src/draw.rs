@@ -1047,6 +1047,28 @@ fn reuse_built_vec<T>(v: &mut Vec<T>) {
 }
 
 impl Built {
+    /// Whether a bind reads this list as it is with nothing to do for it
+    /// ([`State::stage_lists`]' shortcut): it stands where it was made (in
+    /// this part of the title's list, host list, live serial and view heap,
+    /// at this count of writes of a persistent table: `key`), under the
+    /// counts `now`, with no entry owed, at least `reach` words long, and with
+    /// no entry named by its bytes' place where the stage may take an entry
+    /// as a slot alone (`takes_slots`). [`State::stand`] does nothing to such
+    /// a list but count it found, and the bind then reads it where it lies.
+    fn as_is(&self, key: (u64, u64, u64, usize, u64), now: Counts, reach: u32, takes_slots: bool) -> bool {
+        let (part, list, live, heap, writes) = key;
+        self.made
+            && self.part == part
+            && self.list == list
+            && self.live == live
+            && self.heap == heap
+            && self.writes == writes
+            && self.counts == now
+            && self.owed == 0
+            && reach as usize <= self.words.len()
+            && (self.bytes.is_empty() || !takes_slots)
+    }
+
     /// Empties the built list and drops oversized per-vector capacities so
     /// idle command lists do not retain megabytes of descriptor-table scratch.
     fn reuse(&mut self) {
@@ -1143,7 +1165,7 @@ struct Entry {
 
 /// Where a table's list is, for [`State::built_mut`]: in the root slot,
 /// or the state's for a persistent table.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum At {
     Slot(u8),
     Persistent(u32),
@@ -1153,6 +1175,33 @@ enum At {
 /// root parameter, the list's words (the table's, or the stage's own: the
 /// table's with unsigned twins in place, or longer than the table), and
 /// where they lie.
+/// `LARP_STAND_FAST_CHECK=1`: the tables bound, and of those the shortcut
+/// took that were placed alike by the full path ([`stand_checked`]) or not.
+static STAND_TABLES: AtomicU64 = AtomicU64::new(0);
+static STAND_CHECKED: AtomicU64 = AtomicU64::new(0);
+static STAND_DIFFERED: AtomicU64 = AtomicU64::new(0);
+
+/// Counts a check of [`State::stage_lists`]' shortcut against the full
+/// path: the first 16 that differ are said, and the counts at each power of
+/// two of checks from 1024 on.
+fn stand_checked(same: bool, what: impl FnOnce() -> String) {
+    let checked = STAND_CHECKED.fetch_add(1, Ordering::Relaxed) + 1;
+    if !same {
+        let differed = STAND_DIFFERED.fetch_add(1, Ordering::Relaxed) + 1;
+        if differed <= 16 {
+            tracing::warn!("table lists: the shortcut and the full path placed a list apart ({differed}): {}", what());
+        }
+    }
+    if checked >= 1024 && checked.is_power_of_two() {
+        tracing::info!(
+            tables = STAND_TABLES.load(Ordering::Relaxed),
+            checked,
+            differed = STAND_DIFFERED.load(Ordering::Relaxed),
+            "table lists: the shortcut checked against the full path (LARP_STAND_FAST_CHECK)"
+        );
+    }
+}
+
 struct Placed {
     slot: u8,
     source: Source,
@@ -5494,6 +5543,33 @@ impl State {
         handle
     }
 
+    /// Diagnostics: the constant views in the heap view a stage reads through
+    /// the list `placed` past their size (`crate::constcheck::read_past`).
+    #[cfg(feature = "diagnostics")]
+    fn constant_reads_past(
+        &self,
+        compute: bool,
+        t: &crate::pipeline::Translated,
+        table: u64,
+        table_plan: &crate::pipeline::host::TablePlan,
+        placed: &Placed,
+        words: &[u32],
+    ) {
+        for &(dword, end, computed) in &table_plan.constant_reads {
+            let k = (dword / 8) as usize;
+            let word = match placed.source {
+                Source::Table(at) => self.built_ref(compute, at).words.get(k).copied(),
+                Source::Own(start) => words[start..start + placed.len].get(k).copied(),
+            };
+            if word.is_some_and(|w| w & larp_shader::emit::CONSTANTS_IN_HEAP != 0)
+                && let Some(View::Constant(address, size)) = crate::descriptor::view(table + k as u64 * 32)
+            {
+                let place = (std::ptr::from_ref(t) as usize, placed.slot, dword);
+                crate::constcheck::read_past(place, address, size, end, computed, || program_of(self.pipeline, t));
+            }
+        }
+    }
+
     /// [`State::table_lists`], with the bind's vectors: the words of the
     /// stage's own lists, where it reads each table's list, the entries a
     /// table selects.
@@ -5613,13 +5689,45 @@ impl State {
                 }
                 &selected[..]
             };
+            let reach = (table_plan.named.len() as u32).max(picks.last().map_or(0, |&k| k + 1));
+            // The shortcut: a standing list with nothing to do is read where it
+            // lies ([`Built::as_is`]), with no lending of it and no stand. With
+            // `LARP_STAND_FAST_CHECK=1` the full path runs as well and what it
+            // places is compared with the shortcut's ([`stand_checked`]).
+            let as_is = table_plan.half_dwords.is_empty() && crate::perf_flags::stand_fast() && {
+                let writes = match described {
+                    Described::Persistent(i) => crate::tablefill::writes(i),
+                    _ => 0,
+                };
+                let takes_slots = table_plan.every_slot || table_plan.slot_bits.iter().any(|&w| w != 0);
+                let key = (self.part, list.id(), self.live.serial(), heap_key, writes);
+                self.built_get(compute, at).is_some_and(|b| b.as_is(key, now, reach, takes_slots))
+            };
+            let checking = crate::perf_flags::stand_fast_check();
+            if checking {
+                STAND_TABLES.fetch_add(1, Ordering::Relaxed);
+            }
+            let shortcut = as_is.then(|| {
+                let built = self.built_ref(compute, at);
+                Placed { slot, source: Source::Table(at), len: built.words.len(), chunk: built.chunk, offset: built.offset }
+            });
+            // (`checking` first: the list placed is still compared below.)
+            if !checking
+                && let Some(placed) = shortcut
+            {
+                crate::tablefill::add(crate::tablefill::N::Found, 1);
+                crate::tablefill::add(crate::tablefill::N::Skipped, 1);
+                #[cfg(feature = "diagnostics")]
+                self.constant_reads_past(compute, t, table, table_plan, &placed, words);
+                starts.push(placed);
+                continue;
+            }
             let reads = Reads { named: &table_plan.named, bits: &table_plan.named_bits, picks };
             let lent = self.lent.take().unwrap_or_default();
             let mut built = std::mem::replace(self.built_mut(compute, at), lent);
             let stood = self.stand(list, host, heap, heap_key, staged_here, (table, first, described), now, reads, &mut built);
             self.lent = Some(std::mem::replace(self.built_mut(compute, at), built));
             stood?;
-            let reach = (table_plan.named.len() as u32).max(picks.last().map_or(0, |&k| k + 1));
             // The entries at which the shader is shown the unsigned twin of
             // a 16-bit float or signed view (`crate::halves`).
             let twins = if table_plan.half_dwords.is_empty() {
@@ -5687,23 +5795,17 @@ impl State {
                 }
                 starts.push(Placed { slot, source: Source::Own(start), len: words.len() - start, chunk: 0, offset: 0 });
             }
-            // Diagnostics: the constant views in the heap view this stage
-            // reads past their size (`crate::constcheck::read_past`).
+            if checking && let Some(expected) = &shortcut {
+                let got = starts.last().map(|p| match p.source {
+                    Source::Table(at) => (p.slot, Some(at), p.len, p.chunk, p.offset),
+                    Source::Own(_) => (p.slot, None, p.len, p.chunk, p.offset),
+                });
+                let want = (expected.slot, Some(at), expected.len, expected.chunk, expected.offset);
+                stand_checked(got == Some(want), || format!("full path {got:?}, shortcut {want:?}"));
+            }
             #[cfg(feature = "diagnostics")]
             if let Some(placed) = starts.last() {
-                for &(dword, end, computed) in &table_plan.constant_reads {
-                    let k = (dword / 8) as usize;
-                    let word = match placed.source {
-                        Source::Table(at) => self.built_ref(compute, at).words.get(k).copied(),
-                        Source::Own(start) => words[start..start + placed.len].get(k).copied(),
-                    };
-                    if word.is_some_and(|w| w & larp_shader::emit::CONSTANTS_IN_HEAP != 0)
-                        && let Some(View::Constant(address, size)) = crate::descriptor::view(table + k as u64 * 32)
-                    {
-                        let place = (std::ptr::from_ref(t) as usize, slot, dword);
-                        crate::constcheck::read_past(place, address, size, end, computed, || program_of(self.pipeline, t));
-                    }
-                }
+                self.constant_reads_past(compute, t, table, table_plan, placed, words);
             }
         }
         // A stage that reads no view table here still reads its view.
@@ -6188,6 +6290,14 @@ impl State {
                 let pool = &mut self.built_pool;
                 self.persistent.entry(i).or_insert_with(|| pool.pop().unwrap_or_default())
             }
+        }
+    }
+
+    /// The list at `at`, if [`State::built_mut`] has made it.
+    fn built_get(&self, compute: bool, at: At) -> Option<&Built> {
+        match at {
+            At::Slot(slot) => self.table_slots[usize::from(compute)].get(usize::from(slot)).map(|s| &*s.built),
+            At::Persistent(i) => self.persistent.get(&i).map(|b| &**b),
         }
     }
 
@@ -8163,6 +8273,54 @@ mod fixed_state_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// [`Built::as_is`]: a list is read as it is only where it stands as
+    /// made, under the counts now, with nothing owed, long enough, and with
+    /// no entry named by its bytes' place where the stage may take slots.
+    #[test]
+    fn a_built_list_is_read_as_is_only_where_it_stands_with_nothing_to_do() {
+        let key = (7u64, 11u64, 13u64, 0x1000usize, 3u64);
+        let now = Counts { moved: 1, buffers: 2, textures: 3, objects: 4 };
+        let standing = || {
+            let mut b = Built::default();
+            b.made = true;
+            (b.part, b.list, b.live, b.heap, b.writes) = key;
+            b.counts = now;
+            b.words = vec![0; 8];
+            b
+        };
+        let b = standing();
+        assert!(b.as_is(key, now, 8, true));
+        assert!(b.as_is(key, now, 0, false));
+        assert!(!b.as_is(key, now, 9, true), "a stage that reads past the list reads one of its own");
+        let mut other = key;
+        other.0 += 1;
+        assert!(!b.as_is(other, now, 8, true), "another part of the title's list");
+        other = key;
+        other.1 += 1;
+        assert!(!b.as_is(other, now, 8, true), "another host list");
+        other = key;
+        other.2 += 1;
+        assert!(!b.as_is(other, now, 8, true), "another live serial");
+        other = key;
+        other.3 += 32;
+        assert!(!b.as_is(other, now, 8, true), "another view heap");
+        other = key;
+        other.4 += 1;
+        assert!(!b.as_is(other, now, 8, true), "the persistent table written since");
+        let moved = Counts { moved: 2, ..now };
+        assert!(!b.as_is(key, moved, 8, true), "counts that moved owe entries again");
+        let mut owed = standing();
+        owed.owed = 1;
+        assert!(!owed.as_is(key, now, 8, true), "an entry owed is read first");
+        let mut unmade = standing();
+        unmade.made = false;
+        assert!(!unmade.as_is(key, now, 8, true), "a list not made");
+        let mut bytes = standing();
+        bytes.bytes = vec![2];
+        assert!(!bytes.as_is(key, now, 8, true), "an entry named by its bytes' place the stage may take as a slot");
+        assert!(bytes.as_is(key, now, 8, false), "such an entry where the stage takes no slot alone");
+    }
 
     /// Valid draws keep the exact products the unchecked code computed:
     /// `rects * 3 * stride` (vertices) and `rects * 6 * stride` (scratch).

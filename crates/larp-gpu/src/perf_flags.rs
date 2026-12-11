@@ -29,6 +29,28 @@ pub(crate) fn fast_heap_tables() -> bool {
     env_bool(&ON, "LARP_FAST_HEAP_TABLES", "fast heap table cache")
 }
 
+/// The table lists' shortcut (`draw::State::stage_lists`): a standing list
+/// with nothing to do is read where it lies, with no stand.
+#[inline]
+pub(crate) fn stand_fast() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(&ON, "LARP_STAND_FAST", "standing table list shortcut")
+}
+
+/// Off unless asked (`LARP_STAND_FAST_CHECK=1` or `on`): the full path runs
+/// beside the shortcut, and what each places is compared and counted.
+pub(crate) fn stand_fast_check() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var("LARP_STAND_FAST_CHECK")
+            .is_ok_and(|v| v.trim() == "1" || v.trim().eq_ignore_ascii_case("on"));
+        if on {
+            tracing::info!("perf: the table lists' shortcut is checked against the full path (LARP_STAND_FAST_CHECK)");
+        }
+        on
+    })
+}
+
 #[inline]
 pub(crate) fn opt_copy_batch() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
