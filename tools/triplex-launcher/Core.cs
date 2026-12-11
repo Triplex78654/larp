@@ -18,7 +18,8 @@ public sealed record Hardware(string Gpu, double VramGb, bool Amd, bool Nvidia, 
 /// What the launcher sets: the console larp shows the game, its stream budget, and the picture.
 public sealed record Preset(string Name, bool SeriesS, int Budget, string Resolution, string Mode, string Sharpening, string Upscaler = "fsr", int Fps = 60)
 {
-    public string Summary => $"{(SeriesS ? "Series S" : "Series X")} · {Resolution.Replace("x", "×")} · {(Upscaler == "off" ? "sans FSR" : $"FSR {ModeFr}")} · {Fps} i/s · {(Budget > 0 ? $"{Budget} Mo" : "mémoire auto")}";
+    public string Summary => $"{(SeriesS ? "Series S" : "Series X")} · {Resolution.Replace("x", "×")} · {(Upscaler == "off" ? "sans upscaler" : $"{UpscalerName} {ModeFr}")} · {Fps} i/s · {(Budget > 0 ? $"{Budget} Mo" : "mémoire auto")}";
+    public string UpscalerName => Upscaler == "dlss" ? "DLSS" : "FSR";
     string ModeFr => Mode switch { "native" => "Natif", "ultra quality" => "Ultra qualité", "quality" => "Qualité", "balanced" => "Équilibré", "performance" => "Performance", "ultra performance" => "Ultra perf.", _ => Mode };
 }
 
@@ -118,14 +119,23 @@ public static class Core
         bool s = console switch { "s" => true, "x" => false, _ => light };
         // 12 GB as a Series S: the game's own budget (2026-12-08, RX 6750 XT: 2500 refused textures; default 0 refusals, 45 min, 8.4 of 10.6 GB).
         int budget = light && hw.VramGb < 12 ? 2500 : 0; // 0: the game's own
-        if (hw.VramGb > 0 && hw.VramGb < 10) return new("fluide", s, 2000, "1920x1080", "quality", "0.5");
+        var up = UpscalerFor(hw);
+        if (hw.VramGb > 0 && hw.VramGb < 10) return new("fluide", s, 2000, "1920x1080", "quality", "0.5", up);
         return look switch
         {
-            "belle" => new("belle", s, budget, "3840x2160", "performance", "0.7"),
-            "fluide" => new("fluide", s, budget, "1920x1080", "quality", "0.5"),
-            _ => new("stable", s, budget, "2560x1440", "balanced", "0.7"),
+            "belle" => new("belle", s, budget, "3840x2160", "performance", "0.7", up),
+            "fluide" => new("fluide", s, budget, "1920x1080", "quality", "0.5", up),
+            _ => new("stable", s, budget, "2560x1440", "balanced", "0.7", up),
         };
     }
+
+    /// The card's own upscaler: DLSS on NVIDIA (larp's "dlss", its DLLs in bin\dlss of the NVIDIA zip), FSR elsewhere.
+    /// Both take the same modes (larp-game settings.rs, upscaler and upscaler_mode).
+    public static string UpscalerFor(Hardware hw) => hw.Nvidia && !hw.Amd ? "dlss" : "fsr";
+
+    /// Whether this PC gets Triplex's own larp (the AMD zip): the menu key choice (LARP_MENU_KEY) is ours,
+    /// the official NVIDIA build keeps F10.
+    public static bool TriplexBuild(Hardware hw) => !(hw.Nvidia && !hw.Amd);
 
     public static void Apply(Preset p)
     {
@@ -253,20 +263,80 @@ public static class Core
         Directory.CreateDirectory(Root);
         var zip = Path.Combine(Root, "download.zip");
         await Download(rel.Url, rel.Sha256, zip, progress);
-        string[] keep = ["options.ini", "controls.ini", "game-dir.txt"];
-        using (var archive = ZipFile.OpenRead(zip))
-            foreach (var e in archive.Entries)
-            {
-                var rel_ = e.FullName.StartsWith("Larp/") ? e.FullName[5..] : e.FullName;
-                if (rel_.Length == 0 || rel_.EndsWith('/')) continue;
-                var dest = Path.GetFullPath(Path.Combine(LarpDir, rel_));
-                if (!dest.StartsWith(LarpDir + Path.DirectorySeparatorChar)) continue; // a zip entry may not climb out
-                if (keep.Contains(rel_) && File.Exists(dest)) continue;
-                Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
-                e.ExtractToFile(dest, true);
-            }
-        File.Delete(zip);
+        try { InstallZip(zip, LarpDir); }
+        finally { File.Delete(zip); }
     }
+
+    /// Lays `zip` (its files under Larp/) over the install in `dir`, all or nothing. Every file is
+    /// extracted beside the install first: a broken zip or a full disk leaves it as it was. Then each
+    /// goes in place, the file it replaces moved aside; if one cannot be (the game or an antivirus
+    /// holding it), the files already put in are taken out and the old ones put back.
+    public static void InstallZip(string zip, string dir)
+    {
+        string[] keep = ["options.ini", "controls.ini", "game-dir.txt"];
+        dir = Path.GetFullPath(dir).TrimEnd(Path.DirectorySeparatorChar);
+        var stamp = DateTime.Now.Ticks;
+        var stage = $"{dir}.new-{stamp}";
+        var aside = $"{dir}.old-{stamp}";
+        var parent = Path.GetDirectoryName(dir)!;
+        Directory.CreateDirectory(parent);
+        // what an update cut short left (only the staging copies: a kept .old- folder holds files a failed put-back could not restore)
+        foreach (var left in Directory.GetDirectories(parent, Path.GetFileName(dir) + ".new-*")) TryDeleteDir(left);
+        bool keepAside = false;
+        var files = new List<string>();
+        try
+        {
+            using (var archive = ZipFile.OpenRead(zip))
+                foreach (var e in archive.Entries)
+                {
+                    var rel_ = e.FullName.StartsWith("Larp/") ? e.FullName[5..] : e.FullName;
+                    if (rel_.Length == 0 || rel_.EndsWith('/')) continue;
+                    var dest = Path.GetFullPath(Path.Combine(dir, rel_));
+                    if (!dest.StartsWith(dir + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) continue; // a zip entry may not climb out
+                    if (keep.Contains(rel_) && File.Exists(dest)) continue;
+                    var name = Path.GetRelativePath(dir, dest);
+                    var staged = Path.Combine(stage, name);
+                    Directory.CreateDirectory(Path.GetDirectoryName(staged)!);
+                    e.ExtractToFile(staged, true);
+                    files.Add(name);
+                }
+            var movedAside = new List<string>();
+            var placed = new List<string>();
+            try
+            {
+                foreach (var name in files)
+                {
+                    var dest = Path.Combine(dir, name);
+                    Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
+                    if (File.Exists(dest))
+                    {
+                        var old = Path.Combine(aside, name);
+                        Directory.CreateDirectory(Path.GetDirectoryName(old)!);
+                        File.Move(dest, old);
+                        movedAside.Add(name);
+                    }
+                    File.Move(Path.Combine(stage, name), dest);
+                    placed.Add(name);
+                }
+            }
+            catch
+            {
+                foreach (var name in placed) TryDelete(Path.Combine(dir, name));
+                foreach (var name in movedAside)
+                    try { File.Move(Path.Combine(aside, name), Path.Combine(dir, name), true); }
+                    catch (Exception) { keepAside = true; } // never delete an old file that is not back in place
+                throw;
+            }
+        }
+        finally
+        {
+            TryDeleteDir(stage);
+            if (!keepAside) TryDeleteDir(aside);
+        }
+    }
+
+    static void TryDelete(string file) { try { File.Delete(file); } catch (IOException) { } catch (UnauthorizedAccessException) { } }
+    static void TryDeleteDir(string d) { try { if (Directory.Exists(d)) Directory.Delete(d, true); } catch (IOException) { } catch (UnauthorizedAccessException) { } }
 
     // ---------- the game's folder ----------
     public static string? GameDir()
@@ -508,7 +578,40 @@ public static class Core
             && !ValidWebhook("https://evil.com/api/webhooks/1/a") && !ValidWebhook("https://discord.com.evil.com/api/webhooks/1/a") && !ValidWebhook("pas un lien")
             && PatchSettings("[picture]\r\nresolution = x\r\n[untested]\r\nfoo = 1\r\n", Pick(amd16)) is var ps
             && ps.Contains("upscaler_mode = ") && ps.Split("[untested]").Length == 2 && ps.Contains("rt_local_shadows = low") && !ps.Contains('\r')
-            && PatchSettings("[other]\n", Pick(amd16)).Contains("[picture]\nupscaler_sharpening = ");
+            && PatchSettings("[other]\n", Pick(amd16)).Contains("[picture]\nupscaler_sharpening = ")
+            && Pick(nv16).Upscaler == "dlss" && Pick(amd16).Upscaler == "fsr" && Pick(amd8).Upscaler == "fsr"
+            && Pick(nv16).Summary.Contains("DLSS Équilibré") && !TriplexBuild(nv16) && TriplexBuild(amd16)
+            && InstallTest();
         return ok ? 0 : 1;
+    }
+
+    /// InstallZip on a scratch folder: the files land and the player's are kept; with a file held open
+    /// (as the game or an antivirus would), it throws and the install is left exactly as it was.
+    static bool InstallTest()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "triplex-selftest-" + Guid.NewGuid().ToString("N"));
+        var dir = Path.Combine(root, "Larp");
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(dir, "bin"));
+            File.WriteAllText(Path.Combine(dir, "options.ini"), "mine");
+            File.WriteAllText(Path.Combine(dir, "bin", "a.dll"), "old a");
+            File.WriteAllText(Path.Combine(dir, "bin", "b.dll"), "old b");
+            var zip = Path.Combine(root, "x.zip");
+            using (var z = ZipFile.Open(zip, ZipArchiveMode.Create))
+                foreach (var (name, text) in new[] { ("Larp/options.ini", "theirs"), ("Larp/bin/a.dll", "new a"), ("Larp/bin/b.dll", "new b"), ("Larp/bin/c.dll", "new c"), ("Larp/../evil.txt", "x") })
+                    using (var w = new StreamWriter(z.CreateEntry(name).Open())) w.Write(text);
+            string Read(string f) => File.Exists(Path.Combine(dir, f)) ? File.ReadAllText(Path.Combine(dir, f)) : "";
+            bool failed = false;
+            using (new FileStream(Path.Combine(dir, "bin", "b.dll"), FileMode.Open, FileAccess.Read, FileShare.None))
+                try { InstallZip(zip, dir); } catch (IOException) { failed = true; }
+            bool rolledBack = failed && Read(@"bin\a.dll") == "old a" && Read(@"bin\b.dll") == "old b" && Read(@"bin\c.dll") == ""
+                && Directory.GetDirectories(root).Length == 1; // nothing left beside the install
+            InstallZip(zip, dir);
+            bool installed = Read(@"bin\a.dll") == "new a" && Read(@"bin\b.dll") == "new b" && Read(@"bin\c.dll") == "new c"
+                && Read("options.ini") == "mine" && !File.Exists(Path.Combine(root, "evil.txt")) && Directory.GetDirectories(root).Length == 1;
+            return rolledBack && installed;
+        }
+        finally { TryDeleteDir(root); }
     }
 }

@@ -89,6 +89,13 @@ public partial class MainWindow : Window
         {
             hw = Core.DetectHardware();
             HwText.Text = hw.Short;
+            UpLabel.Text = Core.UpscalerFor(hw) == "dlss" ? "Upscaler NVIDIA DLSS" : "Upscaler AMD FSR";
+            if (!Core.TriplexBuild(hw))
+            {
+                // the official NVIDIA build has no LARP_MENU_KEY: the menu stays on F10
+                MenuKeyBox.IsEnabled = false;
+                MenuKeyBox.ToolTip = "Seulement avec la version AMD de Triplex : la version NVIDIA officielle garde F10";
+            }
             WebhookBox.Text = state.GetValueOrDefault("crash_webhook", "");
             PseudoBox.Text = state.GetValueOrDefault("pseudo", "");
             AutoSend.IsChecked = state.GetValueOrDefault("crash_send") == "always";
@@ -151,7 +158,7 @@ public partial class MainWindow : Window
         preset = Core.Pick(hw, look, state.GetValueOrDefault("console", "auto"));
         // the advanced settings the player changed win over the look's
         if (state.TryGetValue("o_res", out var res)) preset = preset with { Resolution = res };
-        if (state.TryGetValue("o_mode", out var mode)) preset = mode == "off" ? preset with { Upscaler = "off" } : preset with { Mode = mode, Upscaler = "fsr" };
+        if (state.TryGetValue("o_mode", out var mode)) preset = mode == "off" ? preset with { Upscaler = "off" } : preset with { Mode = mode, Upscaler = Core.UpscalerFor(hw) };
         if (state.TryGetValue("o_sharp", out var sharp)) preset = preset with { Sharpening = sharp };
         if (state.TryGetValue("o_fps", out var fps) && int.TryParse(fps, out var f)) preset = preset with { Fps = f };
         if (state.TryGetValue("o_budget", out var budget) && int.TryParse(budget, out var b)) preset = preset with { Budget = b };
@@ -182,9 +189,17 @@ public partial class MainWindow : Window
 
     async Task InstallLarp(Release rel)
     {
+        // the zip in place already (a release that changes only the other card's zip): nothing to download or rebuild
+        if (rel.Sha256 is string sha && state.GetValueOrDefault("zip_sha") == sha && File.Exists(Path.Combine(Core.LarpDir, "bin", "larp.exe")))
+        {
+            state["version"] = rel.Tag;
+            Core.SaveState(state);
+            return;
+        }
         Say($"Téléchargement de CNF {rel.Tag}…", "Environ 130 Mo · tes sauvegardes et réglages sont gardés", 0);
         await Core.Install(rel, new Progress<double>(p => Say($"Téléchargement de CNF {rel.Tag}… {p:P0}", "Environ 130 Mo · tes sauvegardes et réglages sont gardés", p)));
         state["version"] = rel.Tag;
+        if (rel.Sha256 != null) state["zip_sha"] = rel.Sha256; else state.Remove("zip_sha");
         state["compiled"] = "0"; // a new larp.exe rebuilds the shader cache: say so instead of "PRÊT À JOUER"
         Core.SaveState(state);
     }
@@ -454,7 +469,7 @@ public partial class MainWindow : Window
     {
         if (preset == null) return;
         ShowRes.Text = $"{preset.Resolution.Replace("x", "×")} · {preset.Fps} i/s";
-        ShowUp.Text = (preset.Upscaler == "off" ? "Upscaler du jeu" : "FSR " + UpBox.Items.Cast<System.Windows.Controls.ComboBoxItem>().FirstOrDefault(i => (string)i.Tag == preset.Mode)?.Content?.ToString()?.Replace(" (conseillé)", "")) + (preset.SeriesS ? " · Series S" : " · Series X");
+        ShowUp.Text = (preset.Upscaler == "off" ? "Upscaler du jeu" : preset.UpscalerName + " " + UpBox.Items.Cast<System.Windows.Controls.ComboBoxItem>().FirstOrDefault(i => (string)i.Tag == preset.Mode)?.Content?.ToString()?.Replace(" (conseillé)", "")) + (preset.SeriesS ? " · Series S" : " · Series X");
         GaugeLeftValue.Text = preset.Budget > 0 ? $"{preset.Budget}" : "AUTO";
         Gauge(GaugeLeftBack, GaugeLeft, preset.Budget > 0 ? preset.Budget / 6236.0 : 1); // 6236 MB: the game's own as a Series X
         double fps = double.TryParse(state.GetValueOrDefault("last_fps"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var f) ? f

@@ -375,7 +375,7 @@
                   <ComboBoxItem Tag="2560x1440" Content="2560 × 1440 (1440p)"/>
                   <ComboBoxItem Tag="3840x2160" Content="3840 × 2160 (4K)"/>
                 </ComboBox>
-                <TextBlock Text="Upscaler AMD FSR" Style="{StaticResource Label}"/>
+                <TextBlock x:Name="UpLabel" Text="Upscaler AMD FSR" Style="{StaticResource Label}"/>
                 <ComboBox x:Name="UpBox" HorizontalAlignment="Left" Margin="0,4,0,8" SelectionChanged="AdvancedChanged">
                   <ComboBoxItem Tag="native" Content="Natif (le plus net, le plus lent)"/>
                   <ComboBoxItem Tag="ultra quality" Content="Ultra qualité"/>
