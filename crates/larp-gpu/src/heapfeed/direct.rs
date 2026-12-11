@@ -49,7 +49,7 @@
 //! queue whatever the switch says).
 
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU64, Ordering::Acquire, Ordering::Relaxed, Ordering::Release};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed, Ordering::Release, Ordering::SeqCst};
 
 /// Bytes of a stripe: the heap's title range is cut into stripes of this
 /// size from address 0.
@@ -262,7 +262,37 @@ pub(super) fn written(epoch: u64, n: usize) {
 /// ([`wait_written`]).
 pub(super) fn cut_locked(number: u64) -> u64 {
     CUT.fetch_max(number, Relaxed);
-    EPOCH.fetch_add(1, Relaxed)
+    // Sequentially consistent, as the look at the count after it (`wait_written`), against
+    // [`writing_outside`]'s count and second look at the epoch.
+    EPOCH.fetch_add(1, SeqCst)
+}
+
+/// The epoch now ([`EPOCH`]), read before a write in place is decided outside
+/// the feed's lock ([`writing_outside`]).
+pub(super) fn epoch_now() -> u64 {
+    EPOCH.load(SeqCst)
+}
+
+/// One write in place decided outside the feed's lock, as a buffer object's
+/// close decides under `OWNED_SENDS` (`crate::shadow::objdirect`), at `epoch`
+/// ([`epoch_now`], read before the decision): counted in [`WRITING`] as the
+/// feed's are ([`writing`]), so that the next cut waits for its bytes; unless
+/// a cut raised the epoch meanwhile: then not counted and false, and the
+/// caller queues its upload as before. The count comes before the second look
+/// at the epoch, and a cut raises the epoch before it looks at the count, all
+/// sequentially consistent: one of the two sees the other.
+pub(super) fn writing_outside(epoch: u64) -> bool {
+    counted_outside(&EPOCH, &WRITING, epoch)
+}
+
+fn counted_outside(epochs: &AtomicU64, writing: &[AtomicU64; 2], epoch: u64) -> bool {
+    let slot = &writing[(epoch & 1) as usize];
+    slot.fetch_add(1, SeqCst);
+    if epochs.load(SeqCst) == epoch {
+        return true;
+    }
+    slot.fetch_sub(1, SeqCst);
+    false
 }
 
 /// The newest host submission past its cut ([`cut_locked`]).
@@ -276,12 +306,12 @@ pub(super) fn cut_now() -> u64 {
 pub(super) fn wait_written(epoch: u64) {
     let writing = &WRITING[(epoch & 1) as usize];
     for _ in 0..2_000 {
-        if writing.load(Acquire) == 0 {
+        if writing.load(SeqCst) == 0 {
             return;
         }
         std::hint::spin_loop();
     }
-    while writing.load(Acquire) != 0 {
+    while writing.load(SeqCst) != 0 {
         std::thread::yield_now();
     }
 }
@@ -330,6 +360,20 @@ mod tests {
         assert!(may_write(0, 7, 6, 6));
         // Finished: fine.
         assert!(may_write(0, 7, 7, 9));
+    }
+
+    #[test]
+    fn a_write_decided_outside_the_lock_is_counted_unless_a_cut_came_between() {
+        use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+        let epochs = AtomicU64::new(4);
+        let writing = [AtomicU64::new(0), AtomicU64::new(0)];
+        // No cut since the epoch was read: counted (epoch 4, slot 0).
+        assert!(super::counted_outside(&epochs, &writing, 4));
+        assert_eq!((writing[0].load(Relaxed), writing[1].load(Relaxed)), (1, 0));
+        // A cut raised the epoch after the decision read it: not counted.
+        epochs.store(5, Relaxed);
+        assert!(!super::counted_outside(&epochs, &writing, 4));
+        assert_eq!((writing[0].load(Relaxed), writing[1].load(Relaxed)), (1, 0));
     }
 
     #[test]

@@ -89,8 +89,31 @@ pub(crate) fn cut(number: u64) {
         };
         direct::wait_written(epoch);
     } else if crate::bufobj::direct_wanted() {
-        direct::cut_locked(number);
+        // Buffer objects' writes in place are counted too (`direct_writing_outside`):
+        // a close still copying when the submission is cut is waited for.
+        let epoch = direct::cut_locked(number);
+        direct::wait_written(epoch);
     }
+}
+
+/// `LARP_OBJECT_DIRECT`: the epoch, read before a close decides to write in
+/// place ([`direct_writing_outside`]).
+pub(crate) fn direct_epoch() -> u64 {
+    direct::epoch_now()
+}
+
+/// `LARP_OBJECT_DIRECT`: a close's write in place, decided under `OWNED_SENDS`
+/// at `epoch` ([`direct_epoch`]), counted until [`direct_written`] so that a
+/// cut waits for its bytes; false if a cut came between (the close then
+/// queues its upload as before).
+pub(crate) fn direct_writing_outside(epoch: u64) -> bool {
+    direct::writing_outside(epoch)
+}
+
+/// `LARP_OBJECT_DIRECT`: the write counted at `epoch` has its bytes in the
+/// card buffer.
+pub(crate) fn direct_written(epoch: u64) {
+    direct::written(epoch, 1);
 }
 
 /// The newest host submission past its cut ([`cut`]): a write in place now
